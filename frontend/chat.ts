@@ -149,6 +149,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
   }
   if (options.context) void restoreChatContext(options.context)
   const submit = form.querySelector<HTMLButtonElement>('.chat-send')!
+  const submitText = submit.querySelector<HTMLSpanElement>('[data-send-label]')!
   const contextPanel = form.querySelector<HTMLDetailsElement>('[data-chat-context]')!
   const printer = contextPanel.querySelector<HTMLSelectElement>('[data-chat-printer]')!
   const filament = contextPanel.querySelector<HTMLSelectElement>('[data-chat-filament]')!
@@ -191,6 +192,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
   const picker = form.querySelector<HTMLElement>('.chat-model-picker')!
   status.removeAttribute('data-i18n')
   status.textContent = ''
+  let displayedQueryError = ''
   submit.removeAttribute('data-i18n-aria-label')
 
   function scrollToEnd() { transcript.scrollTop = transcript.scrollHeight }
@@ -203,13 +205,26 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
     input.hidden = !researching && !taskActive && !modelPicker.hasOptions
     form.querySelector<HTMLElement>('.chat-toolbar')!.hidden = input.hidden
     input.disabled = !researching && !taskActive && !modelPicker.hasOptions || researching && !current.messages.length && !busyResearch
-    input.maxLength = researching ? 400 : taskActive ? 2048 : 2000
+    // The API counts Unicode code points and the textarea counts UTF-16 code units.
+    input.maxLength = researching ? 400 : taskActive ? agent.queryLimit() * 2 : 2000
+    const queryError = taskActive ? taskQueryError(input.value.trim()) : ''
+    input.setAttribute('aria-invalid', String(!!queryError))
+    if (!request && !busyResearch && !staging) {
+      if (queryError && status.textContent !== queryError) status.textContent = queryError
+      if (!queryError && displayedQueryError && status.textContent === displayedQueryError) status.textContent = ''
+      displayedQueryError = queryError
+    }
     input.placeholder = t(researching ? 'filaBrain.followUpHint' : taskActive ? agent.value === 'color' ? 'colorAssistant.hint' : agent.value === 'intake' ? 'filaBrain.taskIntakeHint' : agent.value === 'job-fit' ? 'filaBrain.taskJobHint' : 'filaBrain.taskFilterHint' : 'filaBrain.chatPlaceholder')
     input.setAttribute('aria-label', t(researching ? 'filaBrain.followUp' : 'filaBrain.chatQuestion'))
-    submit.disabled = !contextReady || busyResearch || staging || !request && (input.disabled || !input.value.trim() && !agent.allowsEmpty)
+    submit.disabled = !contextReady || busyResearch || staging || !request && (input.disabled || !!queryError || !input.value.trim() && !agent.allowsEmpty)
     contextPanel.hidden = researchOnly || researching || input.hidden || taskActive && agent.value !== 'job-fit'
     for (const field of [printer, filament, filamentSearch, nozzle]) field.disabled = !!request
-    const label = t(request ? 'filaBrain.chatStop' : researching ? 'filaBrain.sendFollowUp' : 'filaBrain.chatSend')
+    const namedTask = taskActive && (agent.value === 'library-health' || agent.value === 'color')
+    const taskLabel = agent.value === 'color' ? 'colorAssistant.task' : 'filaBrain.taskRunCheck'
+    const action = namedTask ? taskLabel : 'filaBrain.chatSend'
+    const label = t(request ? 'filaBrain.chatStop' : researching ? 'filaBrain.sendFollowUp' : action)
+    submitText.hidden = !namedTask
+    submitText.textContent = namedTask ? label : ''
     submit.setAttribute('aria-label', label)
     submit.title = label
     submit.toggleAttribute('data-busy', !!request)
@@ -695,6 +710,14 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
   })
 
   input.addEventListener('input', () => { intakeChoice = undefined; agent.resetPage(); updateControls() })
+  function taskQueryError(value: string) {
+    if (researching || !agent.active) return ''
+    const limit = agent.queryLimit(value)
+    if ([...value].length <= limit) return ''
+    const productClues = limit === 400 && agent.queryLimit() === 2048
+    return t(productClues ? 'filaBrain.taskQueryTooLong' : 'filaBrain.taskInputTooLong', { limit })
+  }
+
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !request && !busyResearch) {
       event.preventDefault()
@@ -729,8 +752,10 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
       return
     }
     const entered = input.value.trim()
-    if (agent.active && entered.length > 400 && !/^https?:\/\/\S+$/i.test(entered)) {
-      status.textContent = t('filaBrain.taskQueryTooLong')
+    const error = taskQueryError(entered)
+    if (error) {
+      status.textContent = error
+      input.focus()
       return
     }
     const content = entered || (agent.allowsEmpty ? t(agent.value === 'stock' ? 'filaBrain.taskStock' : 'filaBrain.taskHealth') : '')

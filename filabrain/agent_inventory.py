@@ -1,8 +1,10 @@
 """Measured inventory decisions and review proposals, shared by Chat and MCP."""
 import asyncio
 import http.client
+import json
 import math
 import re
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
@@ -21,15 +23,21 @@ from app.models import (
     SystemExtraField,
 )
 from fastapi import APIRouter, HTTPException
+from fastapi.encoders import jsonable_encoder
 from pydantic import Field, FiniteFloat, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from . import sources
-from .agent_access import ToolArguments, bounded_result, read_access
+from .agent_access import MAX_RESULT_CHARS, ToolArguments, bounded_result, read_access
 from .batch_api import ID
 from .chat_context import collect_context, fact, lookup_live
-from .proposals import _sku_key, batch_proposal, filament_snapshot, is_missing
+from .proposals import (
+    _local_conventions,
+    filament_snapshot,
+    is_missing,
+    local_convention_rows,
+)
 from .settings import config_record
 
 router = APIRouter(prefix='/agent', tags=['FilaBrain'])
@@ -156,22 +164,32 @@ async def choose_job_spools(args: JobArguments, db: DBSession, principal: Princi
         'enough_material_spool_ids': enough, 'compatibility_requires_review': True, 'requires_review': True})
 
 
+SKU_FORMATTING = str.maketrans('', '', ' _.-')
+
+
+def _duplicate_key(record):
+    sku = (record.manufacturer_sku or '').strip().casefold().translate(SKU_FORMATTING)
+    return (sku, record.material_type.casefold(), record.diameter_mm) if sku else None
+
+
+def _describe_duplicate_group(matches):
+    return {
+        'filament_ids': matches[:50], 'total': len(matches), 'truncated': len(matches) > 50,
+        'reason': 'Same manufacturer, normalized SKU, material and diameter. Review variants before merging.',
+    }
+
+
 async def duplicate_group(db, filament, *, minimum=2):
-    key = _sku_key(filament.manufacturer_sku or '')
+    key = _duplicate_key(filament)
     if not key:
         return None
-    sku = func.lower(func.coalesce(Filament.manufacturer_sku, ''))
-    for character in '_-.+/ ':
-        sku = func.replace(sku, character, '')
-    filters = (Filament.manufacturer_id == filament.manufacturer_id, sku == key,
-               func.lower(Filament.material_type) == filament.material_type.casefold(),
-               Filament.diameter_mm == filament.diameter_mm)
-    count = await db.scalar(select(func.count(Filament.id)).where(*filters))
-    if count < minimum:
-        return None
-    ids = list(await db.scalars(select(Filament.id).where(*filters).order_by(Filament.id).limit(50)))
-    return {'filament_ids': ids, 'total': count, 'truncated': count > len(ids),
-            'reason': 'Same manufacturer, normalized SKU, material and diameter. Review variants before merging.'}
+    rows = await db.execute(
+        select(Filament.id, Filament.manufacturer_sku, Filament.material_type, Filament.diameter_mm)
+        .where(Filament.manufacturer_id == filament.manufacturer_id)
+        .order_by(Filament.id)
+    )
+    matches = [row.id for row in rows if _duplicate_key(row) == key]
+    return _describe_duplicate_group(matches) if len(matches) >= minimum else None
 
 
 @router.post('/library-health')
@@ -180,7 +198,8 @@ async def audit_library(args: HealthArguments, db: DBSession, principal: Princip
     rows, coverage = await selected_filaments(db, args)
     ids = [row.id for row in rows]
     colored = set(await db.scalars(select(FilamentColor.filament_id).where(FilamentColor.filament_id.in_(ids))))
-    items, groups, seen = [], [], set()
+    items, groups = [], {}
+    manufacturer_rows, sku_groups = {}, {}
     important = ('manufacturer_sku', 'manufacturer_color_name', 'density_g_cm3', 'raw_material_weight_g',
                  'extruder_temp_range_c', 'bed_temp_range_c', 'default_spool_weight_g', 'shop_url')
     for row in rows:
@@ -188,16 +207,27 @@ async def audit_library(args: HealthArguments, db: DBSession, principal: Princip
         findings = [{'code': 'missing_field', 'field': field} for field in important if is_missing(field, snapshot.get(field))]
         if row.id not in colored:
             findings.insert(0, {'code': 'missing_swatch'})
-        convention = await batch_proposal(db, snapshot, 'standardize')
+        manufacturer_id = row.manufacturer_id
+        if manufacturer_id not in manufacturer_rows:
+            samples = manufacturer_rows[manufacturer_id] = await local_convention_rows(db, manufacturer_id)
+            by_sku = sku_groups[manufacturer_id] = defaultdict(list)
+            for sample in samples:
+                if key := _duplicate_key(sample):
+                    by_sku[key].append(sample.id)
+        convention = await _local_conventions(db, snapshot, rows=manufacturer_rows[manufacturer_id])
         for change in convention['proposals']:
             findings.append({'code': 'naming_convention', 'proposal': change})
-        group = await duplicate_group(db, row)
-        if group and tuple(group['filament_ids']) not in seen:
-            seen.add(tuple(group['filament_ids']))
-            groups.append(group)
+        key = _duplicate_key(row)
+        if key and (manufacturer_id, key) not in groups:
+            matches = sku_groups[manufacturer_id].get(key, [])
+            if len(matches) > 1:
+                groups[manufacturer_id, key] = _describe_duplicate_group(matches)
         items.append({'filament_id': row.id, 'title': f'{row.manufacturer.name} {row.designation}',
                       'findings': findings, 'product_url': sources.public_link(row.shop_url),
                       'review_url': f'/filaments/{row.id}/edit'})
+    if args.check_sources:
+        _, config = await config_record(db)
+        max_bytes = config['supplier_download_mib'] * 1024 * 1024
     await db.rollback()
     unchecked = []
     if args.check_sources:
@@ -207,7 +237,7 @@ async def audit_library(args: HealthArguments, db: DBSession, principal: Princip
         for index, item in enumerate(eligible[:5]):
             try:
                 async with asyncio.timeout_at(deadline):
-                    await sources.fetch_supplier(item['product_url'])
+                    await sources.fetch_supplier(item['product_url'], max_bytes=max_bytes)
                 status = 'available'
             except TimeoutError:
                 unchecked.extend(entry['filament_id'] for entry in eligible[index:5])
@@ -235,15 +265,28 @@ async def audit_library(args: HealthArguments, db: DBSession, principal: Princip
             text='Review: ' + ', '.join(findings) if findings else 'No issues found in the checks performed.',
             details={'source_status': item.get('source_check', {}).get('status', 'not checked')},
             links=[{'title': 'Product page', 'url': item['product_url']}] if item['product_url'] else []))
-    for index, group in enumerate(groups):
+    for index, group in enumerate(groups.values()):
         evidence.append(fact('health', f'duplicates-{index}', 'Duplicate SKU candidates', '/filaments',
             text=group['reason'], details={'total': group['total'], 'truncated': group['truncated']},
             links=[{'title': f'Filament #{identifier}', 'url': f'/filaments/{identifier}'} for identifier in group['filament_ids']]))
     await read_access(db, principal, 'filaments:read')
-    return bounded_result({'reply': f"Checked {len(items)} of {coverage['matching_records']} matching filaments. Review findings before changes.",
-        'action': None, 'evidence': evidence, 'notices': [], 'items': items, 'duplicate_groups': groups,
+    return {'reply': f"Checked {len(items)} of {coverage['matching_records']} matching filaments. Review findings before changes.",
+        'action': None, 'evidence': evidence, 'notices': [], 'items': items, 'duplicate_groups': list(groups.values()),
         'coverage': coverage, 'complete': not coverage['has_more'] and not unchecked and not unverified and not coverage['unavailable_filament_ids'],
-        'requires_review': True})
+        'requires_review': True}
+
+
+async def audit_library_mcp(args: HealthArguments, db: DBSession, principal: PrincipalDep):
+    result = jsonable_encoder(await audit_library(args, db, principal))
+    text = json.dumps(result, ensure_ascii=False, separators=(',', ':'))
+    if len(text) > MAX_RESULT_CHARS:
+        # The evidence cards repeat the structured items and duplicate groups.
+        result['evidence'] = []
+        result['notices'].append('See items and duplicate groups for the full findings.')
+        text = json.dumps(result, ensure_ascii=False, separators=(',', ':'))
+    if len(text) > MAX_RESULT_CHARS:
+        raise HTTPException(422, 'This report is too large for MCP. Narrow the selection or request a smaller page.')
+    return text
 
 
 @router.post('/stock')
@@ -353,7 +396,7 @@ mcp_read_tools = {
     'choose_job_spools': {'description': 'Find individual inventory spools with enough measured filament and material/printer evidence. Unknown weights and compatibility remain explicit; separate rolls are not pooled.',
                          'permission': 'spools:read', 'arguments': JobArguments, 'handler': choose_job_spools},
     'audit_library': {'description': 'Read a selected or paged library health report: missing specs/swatches, naming and duplicate SKU candidates. Optional bounded source checks distinguish blocked from missing pages. No changes applied.',
-                      'permission': 'filaments:read', 'arguments': HealthArguments, 'handler': audit_library},
+                      'permission': 'filaments:read', 'arguments': HealthArguments, 'handler': audit_library_mcp},
     'audit_extra_fields': {'description': 'Find filament or spool system extra fields whose key or label overlaps a built-in filament field. Spool settings may be intentional overrides. Review before changing definitions or migrating values.',
                            'permission': 'filaments:read', 'arguments': ExtraFieldAuditArguments, 'handler': audit_extra_fields},
     'plan_stock': {'description': 'Plan replenishment from known usable grams, explicit targets/saved thresholds and recorded consumption. Unknown weights or package sizes prevent confident quantities. Never buys or changes stock.',

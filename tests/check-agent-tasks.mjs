@@ -83,7 +83,37 @@ try {
 
  await page.getByRole('button', { name: 'New chat', exact: true }).click()
  await task.selectOption('library-health')
- await input.fill('slow'); await chat.getByRole('button', { name: 'Send message', exact: true }).click(); await running
+ const runCheck = chat.getByRole('button', { name: 'Run check', exact: true })
+ assert.equal(await runCheck.innerText(), 'Run check')
+ // Switching from a task with a longer draft must preserve the text and block submission.
+ const longFilter = 'p'.repeat(201)
+ await task.selectOption('intake')
+ await input.fill(longFilter)
+ for (const filterTask of ['stock', 'library-health']) {
+  await task.selectOption(filterTask)
+  const before = requests.length
+  await chat.getByRole('status').getByText('Use up to 200 characters.', { exact: true }).waitFor()
+  assert.equal(await input.getAttribute('aria-invalid'), 'true')
+  assert.equal(await (filterTask === 'stock' ? chat.getByRole('button', { name: 'Send message', exact: true }) : runCheck).isDisabled(), true)
+  await input.press('Enter')
+  assert.equal(requests.length, before)
+  assert.equal(await input.inputValue(), longFilter)
+ }
+ const validFilter = '🌈'.repeat(200)
+ await input.fill(validFilter)
+ await chat.getByText('Use up to 200 characters.', { exact: true }).waitFor({ state: 'hidden' })
+ await runCheck.click()
+ await chat.getByText('Reviewed ' + validFilter, { exact: true }).waitFor()
+ assert.equal(requests.at(-1).body.query, validFilter)
+ await task.selectOption('intake')
+ const productUrl = 'https://maker.example/' + 'p'.repeat(500)
+ await input.fill(productUrl)
+ await chat.getByRole('button', { name: 'Send message', exact: true }).click()
+ await chat.getByText('Reviewed library', { exact: true }).waitFor()
+ assert.equal(requests.at(-1).body.product_url, productUrl)
+ await task.selectOption('library-health')
+ await input.fill('slow'); await runCheck.click(); await running
+ assert.equal(await chat.getByRole('button', { name: 'Stop waiting', exact: true }).innerText(), 'Stop waiting')
  await page.getByRole('button', { name: 'New chat', exact: true }).click()
  await task.selectOption('intake'); await input.fill('SKU_42')
  await chat.getByRole('button', { name: 'Send message', exact: true }).click()
@@ -92,7 +122,7 @@ try {
  await chat.getByRole('button', { name: 'Review filament draft', exact: true }).click()
  const research = page.locator('[data-view=new]')
  await research.getByText('Intake PLA', { exact: false }).first().waitFor()
- assert.equal(requests.filter(r => r.path.endsWith('/intake')).length, 1)
+ assert.equal(requests.filter(r => r.path.endsWith('/intake')).length, 2)
  assert.equal(await research.locator('[data-chat-task]:visible').count(), 0)
  await page.getByRole('tab', { name: 'Chat', exact: true }).click()
  await page.locator('[data-chat-history]:visible summary').click()
@@ -100,7 +130,7 @@ try {
  assert.equal(await task.inputValue(), 'stock')
  assert.equal(await chat.getByRole('spinbutton', { name: 'Target per filament (g)' }).inputValue(), '2000')
  await task.selectOption('library-health'); await input.fill('denied')
- await chat.getByRole('button', { name: 'Send message', exact: true }).click()
+ await runCheck.click()
  await chat.getByText('Spool access denied', { exact: true }).waitFor()
  assert.equal(await input.inputValue(), 'denied')
  for (const width of [320, 390, 1280]) {
@@ -122,6 +152,24 @@ try {
  assert.equal(requests.at(-1).body.query, 'PETG')
  assert.equal(requests.at(-1).body.target_g, 2000)
  await chat.getByText(/Page 2/).last().waitFor()
+ await page.getByRole('button', { name: 'New chat', exact: true }).click()
+ await page.setViewportSize({ width: 390, height: 320 })
+ await task.selectOption('library-health')
+ const checkLinks = chat.getByRole('checkbox', { name: 'Check product links' })
+ await checkLinks.check()
+ await runCheck.click()
+ const nextLibraryPage = chat.getByRole('button', { name: 'Next page', exact: true })
+ await nextLibraryPage.evaluate(button => button.scrollIntoView({ block: 'end' }))
+ assert.ok(await nextLibraryPage.evaluate(button => {
+  const { top, bottom } = button.getBoundingClientRect()
+  const transcript = button.closest('.chat-transcript').getBoundingClientRect()
+  return top >= transcript.top && bottom <= transcript.bottom
+ }), 'the transcript can display the whole Next page button in a short plugin frame')
+ await nextLibraryPage.click()
+ await chat.getByText(/Page 2/).waitFor()
+ assert.equal(requests.at(-1).body.check_sources, true)
+ assert.equal(requests.at(-1).body.query, '')
+ await page.setViewportSize({ width: 1280, height: 900 })
  // A read-only user can inspect and select candidates without opening creation.
  canCreate = false
  const reader = await context.newPage(); await reader.goto('https://fila.test/plugin-page/filabrain')

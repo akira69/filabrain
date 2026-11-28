@@ -1,4 +1,5 @@
 """Inventory decisions remain measured, bounded and read-only."""
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -17,7 +18,7 @@ from app.models import (
     SpoolEvent,
     SpoolStatus,
 )
-from sqlalchemy import select
+from sqlalchemy import event, select
 from test_backend import BASE, installed
 
 __all__ = ['installed']
@@ -99,9 +100,94 @@ async def test_library_health_finds_missing_swatches_and_duplicates_outside_page
     assert any(f['code'] == 'missing_field' and f['field'] == 'density_g_cm3' for f in item['findings'])
 
 
+@pytest.mark.parametrize('separator', ['+', '/'])
+async def test_library_duplicate_skus_preserve_significant_punctuation(installed, inventory, db_session, separator):
+    ids = [product.id for product in inventory['products']]
+    for product_id, sku in zip(ids, [f'P{separator}00-1', f'p{separator}001', 'P001']):
+        product = await db_session.get(Filament, product_id)
+        product.manufacturer_sku = sku
+    await db_session.commit()
+    for product_id, expected in [(ids[0], ids[:2]), (ids[1], ids[:2]), (ids[2], [])]:
+        response = await installed.post(f'{BASE}/agent/library-health', json={'filament_ids': [product_id]})
+        assert response.is_success, response.text
+        groups = response.json()['duplicate_groups']
+        assert [group['filament_ids'] for group in groups] == ([expected] if expected else [])
+
+
+async def test_library_returns_a_full_page_with_long_names_and_links(installed, db_session, monkeypatch):
+    from app.core.config import settings
+    from app.models import AppSettings
+    from httpx import ASGITransport, AsyncClient
+
+    tool = 'filabrain-audit_library'
+    monkeypatch.setattr(settings, 'mcp_plugin_read_tools', tool)
+    flags = await db_session.get(AppSettings, 1)
+    if flags is None:
+        flags = AppSettings(id=1)
+        db_session.add(flags)
+    flags.mcp_enabled = True
+    maker = Manufacturer(name='Large library fixture')
+    db_session.add(maker)
+    await db_session.flush()
+    db_session.add_all([
+        Filament(manufacturer_id=maker.id, designation=f'Filament {index} ' + 'x' * 225,
+                 material_type='PLA', diameter_mm=1.75, shop_url=f'https://maker.example/{index}?' + 'a' * 440)
+        for index in range(50)
+    ])
+    await db_session.commit()
+    response = await installed.post(f'{BASE}/agent/library-health', json={'page_size': 50})
+    assert response.is_success, response.text
+    result = response.json()
+    assert len(result['items']) == len(result['evidence']) == 50
+    assert result['complete'] is True
+    assert result['evidence'][-1]['links'][0]['url'] == result['items'][-1]['product_url']
+
+    key = (await installed.post('/api/v1/me/api-keys', json={'name': 'Large audit fixture'})).json()['token']
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='https://filaman.test',
+                           headers={'Authorization': 'ApiKey ' + key}) as client:
+        response = await client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+            'params': {'name': tool, 'arguments': {'page_size': 40}}})
+        oversized = await client.post('/mcp', json={'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {'name': tool, 'arguments': {'page_size': 50}}})
+
+    payload = response.json()['result']
+    assert payload['isError'] is False, payload
+    compact = json.loads(payload['content'][0]['text'])
+    assert compact['items'] == result['items'][:40]
+    assert compact['coverage']['records_checked'] == 40
+    assert compact['coverage']['has_more'] is True
+    assert compact['evidence'] == []
+    assert compact['notices']
+    error = oversized.json()['result']
+    assert error['isError'] is True
+    assert 'request a smaller page' in json.loads(error['content'][0]['text'])['error']
+
+
+async def test_library_reuses_manufacturer_records_for_naming_and_duplicates(installed, inventory, db_engine):
+    statements = []
+
+    def record(_connection, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(db_engine.sync_engine, 'before_cursor_execute', record)
+    try:
+        response = await installed.post(f'{BASE}/agent/library-health', json={})
+    finally:
+        event.remove(db_engine.sync_engine, 'before_cursor_execute', record)
+
+    assert response.is_success, response.text
+    assert len(response.json()['duplicate_groups']) == 1
+    assert sum('SELECT filaments.id, filaments.finish_type' in statement for statement in statements) == 1
+    assert not any('replace(' in statement for statement in statements)
+
+
 async def test_source_checks_distinguish_denial_from_a_missing_page(installed, inventory, monkeypatch):
     from filabrain import sources
-    async def supplier(url, **_):
+    assert (await installed.put(f'{BASE}/settings', json={'supplier_download_mib': 1})).is_success
+    download_limits = []
+
+    async def supplier(url, *, max_bytes=sources.DEFAULT_SUPPLIER_DOWNLOAD_BYTES):
+        download_limits.append(max_bytes)
         raise ValueError('HTTP 403 (access denied)' if url.endswith('/outdoor') else 'HTTP 404 (page not found)')
     monkeypatch.setattr(sources, 'fetch_supplier', supplier)
     result = await installed.post(f'{BASE}/agent/library-health', json={
@@ -109,6 +195,7 @@ async def test_source_checks_distinguish_denial_from_a_missing_page(installed, i
     assert result.status_code == 200, result.text
     assert result.json()['complete'] is False
     items = result.json()['items']
+    assert download_limits == [1024 * 1024, 1024 * 1024]
     assert items[0]['source_check']['status'] == 'blocked'
     assert items[1]['source_check']['status'] == 'missing'
     assert not any(f['code'] == 'broken_link' for f in items[0]['findings'])
