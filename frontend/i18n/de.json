@@ -394,6 +394,7 @@
     "taskDraftDetails": "Recherchierte Filamentfelder",
     "taskProductIncomplete": "Einige Produktquellen konnten nicht geprüft werden. Verfügbare Belege prüfen.",
     "taskPackageUnknown": "Das Packungsgewicht ist ungeprüft. Vor der Spulenauswahl bestätigen.",
+    "taskInputTooLong": "Verwenden Sie höchstens {limit} Zeichen.",
     "taskQueryTooLong": "Bis zu 400 Zeichen für Produkthinweise verwenden oder eine Produkt-URL einfügen."
   },
   "researchBatches": {

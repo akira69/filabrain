@@ -394,6 +394,7 @@
     "taskDraftDetails": "Champs du filament recherchés",
     "taskProductIncomplete": "Certaines sources produit n’ont pas pu être vérifiées. Consultez les preuves disponibles.",
     "taskPackageUnknown": "Le poids net reste à vérifier avant de choisir le modèle de bobine.",
+    "taskInputTooLong": "Utilisez au maximum {limit} caractères.",
     "taskQueryTooLong": "Limitez les indices à 400 caractères ou collez une URL produit."
   },
   "researchBatches": {

@@ -394,6 +394,7 @@
     "taskDraftDetails": "Researched filament fields",
     "taskProductIncomplete": "Some product sources could not be verified. Review the available evidence.",
     "taskPackageUnknown": "Package weight is unverified. Confirm it before choosing a spool design.",
+    "taskInputTooLong": "Use up to {limit} characters.",
     "taskQueryTooLong": "Use up to 400 characters for product clues, or paste a product URL."
   },
   "researchBatches": {
