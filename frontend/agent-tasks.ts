@@ -2,6 +2,7 @@ import { t } from './shared/i18n'
 import type { ChatContextSnapshot } from './chat-context'
 
 const tasks = ['chat', 'color', 'intake', 'job-fit', 'library-health', 'stock'] as const
+const isProductUrl = (value: string) => /^https?:\/\/\S+$/i.test(value)
 export type AgentTask = { task: typeof tasks[number]; grams: string; checkSources: boolean; page?: number }
 
 export function mountAgentTasks(form: HTMLFormElement, canReadSpools: boolean, changed: () => void, colorHost = false) {
@@ -23,6 +24,11 @@ export function mountAgentTasks(form: HTMLFormElement, canReadSpools: boolean, c
     get active() { return task.value !== 'chat' },
     get value() { return task.value as AgentTask['task'] },
     get allowsEmpty() { return task.value === 'library-health' || task.value === 'stock' },
+    queryLimit(query?: string) {
+      if (task.value === 'library-health' || task.value === 'stock') return 200
+      if ((task.value === 'intake' || task.value === 'color') && (query === undefined || isProductUrl(query))) return 2048
+      return 400
+    },
     snapshot(): AgentTask { return { task: task.value as AgentTask['task'], grams: grams.value, checkSources: check.checked, page } },
     restore(value?: AgentTask) {
       const option = value && tasks.includes(value.task) && task.querySelector<HTMLOptionElement>(`[value="${value.task}"]`)
@@ -47,7 +53,7 @@ export function mountAgentTasks(form: HTMLFormElement, canReadSpools: boolean, c
       } }
       if (task.value === 'stock') return { path: '/agent/stock', body: { ...common, page, ...(grams.value ? { target_g: Number(grams.value) } : {}) } }
       if (task.value === 'library-health') return { path: '/agent/library-health', body: { ...common, page, check_sources: check.checked } }
-      return { path: task.value === 'color' ? '/agent/color-intake' : '/agent/intake', body: /^https?:\/\/\S+$/i.test(query) ? { product_url: query } : common }
+      return { path: task.value === 'color' ? '/agent/color-intake' : '/agent/intake', body: isProductUrl(query) ? { product_url: query } : common }
     },
   }
 }

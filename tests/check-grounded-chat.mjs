@@ -90,7 +90,7 @@ try {
   })
 
   await page.goto('https://fila.test/plugin-page/filabrain?tab=chat')
-  await page.getByText('Printer and filament', { exact: true }).click()
+  await page.locator('details.chat-context > summary').click()
   await page.locator('[data-chat-printer]').selectOption('21')
   await page.getByRole('searchbox', { name: 'Find a filament' }).fill('PETG HF')
   await page.locator('[data-chat-filament]').selectOption('37')
@@ -173,7 +173,7 @@ try {
   assert.equal(reselected.messages[reselected.spool_lookup_message_index].content, 'Which spool matches yours?')
   assert.equal(reselected.messages[reselected.spool_lookup_message_index - 1].content, 'What does my Elegoo spool weigh empty?')
   assert.equal(reselected.spool_lookup_filament_id, 37)
-  await page.getByText('Printer and filament', { exact: true }).click()
+  await page.locator('details.chat-context > summary').click()
   await page.getByRole('searchbox', { name: 'Find a filament' }).fill('PETG HF')
   await page.locator('[data-chat-filament]').selectOption('38')
   await page.getByRole('button', { name: 'This matches: Elegoo Rapid PLA+' }).click()
