@@ -182,19 +182,27 @@ def _format_label(value, rule):
     )
 
 
-async def _local_conventions(db: DBSession, snapshot: dict) -> dict:
+async def local_convention_rows(db: DBSession, manufacturer_id: int):
     fields = MODE_FIELDS["standardize"]
-    family = _material_family(snapshot.get("material_type"))
-    result = {"proposals": [], "issues": []}
-    if not snapshot.get("manufacturer_id") or not family:
-        return result
     rows = await db.execute(
-        select(Filament.id, Filament.finish_type, *(getattr(Filament, field) for field in fields))
-        .where(Filament.manufacturer_id == snapshot["manufacturer_id"], Filament.id != (snapshot.get("id") or 0))
+        select(Filament.id, Filament.finish_type, *(getattr(Filament, field) for field in fields),
+               Filament.manufacturer_sku, Filament.diameter_mm)
+        .where(Filament.manufacturer_id == manufacturer_id)
         .order_by(Filament.id)
     )
+    return rows.mappings().all()
+
+
+async def _local_conventions(db: DBSession, snapshot: dict, *, rows=None) -> dict:
+    family = _material_family(snapshot.get("material_type"))
+    result = {"proposals": [], "issues": []}
+    manufacturer_id = snapshot.get("manufacturer_id")
+    if not manufacturer_id or not family:
+        return result
+    if rows is None:
+        rows = await local_convention_rows(db, manufacturer_id)
     line = _line(snapshot.get("designation"), snapshot.get("manufacturer_color_name"))
-    cohort = [row._mapping for row in rows if _material_family(row.material_type) == family]
+    cohort = [row for row in rows if row.id != (snapshot.get("id") or 0) and _material_family(row.material_type) == family]
     examples = sorted(
         cohort, key=lambda row: not (line and _line(row["designation"], row["manufacturer_color_name"]) == line),
     )[:5]

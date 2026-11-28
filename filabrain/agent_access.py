@@ -19,8 +19,11 @@ async def read_access(db, principal, permission):
     await ensure_any_permission(db, principal, permission)
 
 
+MAX_RESULT_CHARS = 60_000
+
+
 def bounded_result(result):
     result = jsonable_encoder(result)
-    if len(json.dumps(result, ensure_ascii=False)) > 60_000:
+    if len(json.dumps(result, ensure_ascii=False)) > MAX_RESULT_CHARS:
         raise HTTPException(422, 'This result is too large for MCP. Narrow the selection or review it in FilaBrain.')
     return result

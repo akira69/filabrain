@@ -104,6 +104,8 @@ async def cancel_batches(db: AsyncSession, batch_filter) -> None:
         Item.batch_id.in_(active_ids), Item.status != "applied",
     ).values(
         status="canceled",
+        claim_token=None,
+        claim_until=None,
         approved_ids=[],
         decision="pending",
         decision_revision=Item.decision_revision + 1,

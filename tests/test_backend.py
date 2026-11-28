@@ -1651,6 +1651,41 @@ async def test_stock_host_batch_claim_and_apply(
     assert current.density_g_cm3 == 1.24
 
 
+async def test_canceling_research_releases_the_queue_and_discards_late_results(
+    installed, db_engine, db_session, monkeypatch,
+):
+    from filabrain import batch_api, batch_worker
+
+    monkeypatch.setattr(batch_api, "start_worker", lambda _app: None)
+    maker = Manufacturer(name="Cancellation fixture")
+    db_session.add(maker)
+    await db_session.flush()
+    filament = Filament(manufacturer_id=maker.id, designation="Cancellation PLA", material_type="PLA", diameter_mm=1.75)
+    db_session.add(filament)
+    await db_session.commit()
+    payload = {"mode": "fill", "filament_ids": [filament.id]}
+    first = await installed.post(f"{BASE}/batches", json=payload)
+    second = await installed.post(f"{BASE}/batches", json=payload)
+    assert first.is_success and second.is_success
+    sessions = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with sessions() as db:
+        claim = await batch_worker._claim_next(db)
+    assert claim is not None and claim.item_id == first.json()["items"][0]["id"]
+
+    first_path = f"{BASE}/batches/{first.json()['id']}"
+    response = await installed.post(f"{first_path}/cancel")
+    assert response.is_success, response.text
+    async with sessions() as db:
+        assert not await batch_worker._renew_claim(db, claim)
+        following = await batch_worker._claim_next(db)
+        assert following is not None and following.item_id == second.json()["items"][0]["id"]
+        await batch_worker._store_result(db, claim, {"proposals": [{"id": "late"}], "issues": []})
+
+    [canceled] = (await installed.get(first_path)).json()["items"]
+    assert canceled["status"] == "canceled"
+    assert canceled["proposals"] == []
+
+
 async def test_stock_filamentdb_partial_fuzzy_search_is_incomplete(monkeypatch):
     from filabrain.catalog import lookup_filaments
 
