@@ -43,8 +43,9 @@
     </div></nav></div>
     <label id="filament-target-field" class="filament-target" hidden>
       <span class="research-sr-only" data-i18n="filaBrain.filamentTarget">Filament target</span>
+      <span id="filament-target-caption" class="filament-target-caption" aria-hidden="true"></span>
       <select id="filament-target" class="fm-input" data-filament-target>
-        <option value="editor" data-i18n="filaBrain.currentFilament">Current filament</option>
+        <optgroup label="Current filament"><option value="editor">Current filament</option></optgroup>
         <option value="new" data-i18n="filaBrain.navNewFilament">New filament</option>
       </select>
     </label>
@@ -88,12 +89,12 @@
               </details>
             </details>
             <div class="actions" id="research-start-actions">
-              <button class="fm-btn fm-btn-primary" type="submit" value="fill">
+              <button class="fm-btn fm-btn-primary" type="submit" value="fill" aria-label="Find specifications" data-i18n-aria-label="filaBrain.findSpecs">
                 <svg class="action-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
-                <span>Find specifications</span>
+                <span class="research-action-label" data-i18n="filaBrain.findSpecs">Find specifications</span><span class="research-short-label" data-i18n="filaBrain.findSpecsShort">Specifications</span>
               </button>
-              <button class="fm-btn fm-btn-outline" type="submit" value="standardize" hidden>Standardize this filament</button>
-              <button class="fm-btn fm-btn-outline" type="submit" value="spool" data-i18n="filaBrain.findSpoolSpecs">Find spool specs</button>
+              <button class="fm-btn fm-btn-outline" type="submit" value="standardize" aria-label="Standardize this filament" data-i18n-aria-label="filaBrain.standardizeFilament" hidden><span class="research-action-label" data-i18n="filaBrain.standardizeFilament">Standardize this filament</span><span class="research-short-label" data-i18n="filaBrain.standardizeFilamentShort">Standardize</span></button>
+              <button class="fm-btn fm-btn-outline" type="submit" value="spool" aria-label="Find spool specs" data-i18n-aria-label="filaBrain.findSpoolSpecs"><span class="research-action-label" data-i18n="filaBrain.findSpoolSpecs">Find spool specs</span><span class="research-short-label" data-i18n="filaBrain.spoolSpecsShort">Spool specs</span></button>
             </div>
           </form>
         </div>
@@ -162,6 +163,18 @@
     <section class="fm-card fm-section" aria-labelledby="library-heading">
       <header class="fm-section-header"><h2 id="library-heading">Research library</h2></header>
       <div class="fm-section-body">
+        <iframe id="library-picker" title="Filament library" hidden></iframe>
+        <div id="library-fallback" hidden>
+          <form id="library-search" class="actions">
+            <label>Search filament library <input name="search" type="search" maxlength="200"></label>
+            <button type="submit" class="fm-btn fm-btn-outline">Search</button>
+          </form>
+          <div id="library-records"></div>
+          <div id="library-pages" class="actions" hidden>
+            <button type="button" class="fm-btn fm-btn-outline" id="library-prev">Previous</button>
+            <button type="button" class="fm-btn fm-btn-outline" id="library-next">Next</button>
+          </div>
+        </div>
         <div class="library-toolbar">
           <p id="library-hint" class="fm-field-hint" data-i18n="filaBrain.libraryStartHint">Select up to 50 filaments. Once research starts, the Runs tab opens so you can follow progress and review suggestions before applying changes.</p>
           <form id="library-research">
@@ -179,22 +192,10 @@
           </form>
           <p id="library-status" class="fm-field-hint" role="status"></p>
         </div>
-        <iframe id="library-picker" title="Filament library" hidden></iframe>
-        <div id="library-fallback" hidden>
-          <form id="library-search" class="actions">
-            <label>Search filament library <input name="search" type="search" maxlength="200"></label>
-            <button type="submit" class="fm-btn fm-btn-outline">Search</button>
-          </form>
-          <div id="library-records"></div>
-          <div id="library-pages" class="actions" hidden>
-            <button type="button" class="fm-btn fm-btn-outline" id="library-prev">Previous</button>
-            <button type="button" class="fm-btn fm-btn-outline" id="library-next">Next</button>
-          </div>
-        </div>
       </div>
     </section>
-    <section id="extra-field-cleanup" class="fm-card fm-section" aria-labelledby="extra-field-cleanup-heading" hidden>
-      <header class="fm-section-header"><h2 id="extra-field-cleanup-heading" data-i18n="extraFieldCleanup.title">Extra field cleanup</h2></header>
+    <details id="extra-field-cleanup" class="fm-card fm-section" hidden>
+      <summary class="fm-section-header" id="extra-field-cleanup-heading" data-i18n="extraFieldCleanup.title">Extra field cleanup</summary>
       <div class="fm-section-body fm-compact-form">
         <div class="actions">
           <select class="fm-input" data-cleanup-field aria-labelledby="extra-field-cleanup-heading"></select>
@@ -212,7 +213,7 @@
           <ul></ul>
         </details>
       </div>
-    </section>
+    </details>
   </section>
   <section data-view="batches" hidden><!-- batches --></section>
   <section data-view="settings" hidden><!-- settings --></section>

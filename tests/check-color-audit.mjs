@@ -87,12 +87,13 @@ try {
     const allRuns = await page.getByRole('link', { name: 'All runs', exact: true }).boundingBox()
     assert.ok(allRuns.y >= tabs.y + tabs.height + 4, `run navigation clears the tab strip at ${width}px`)
     for (const theme of ['brand', 'dark', 'light']) {
-      const colors = await page.getByRole('tab', { selected: true }).evaluate((tab, theme) => {
+      const connected = await page.getByRole('tab', { selected: true }).evaluate((tab, theme) => {
         document.documentElement.dataset.theme = theme
         const overview = document.querySelector('.batch-overview[data-batch-detail]')
-        return [getComputedStyle(tab).backgroundColor, getComputedStyle(tab, '::after').backgroundColor, getComputedStyle(overview).backgroundColor]
+        return Math.abs(tab.getBoundingClientRect().bottom - overview.getBoundingClientRect().top) <= 1 &&
+          getComputedStyle(tab).backgroundColor === getComputedStyle(overview).backgroundColor
       }, theme)
-      assert.deepEqual(colors, [colors[0], colors[0], colors[0]], `run toolbar joins the selected tab in ${theme} at ${width}px`)
+      assert.ok(connected, `run toolbar joins the selected tab in ${theme} at ${width}px`)
     }
     await page.evaluate(() => { delete document.documentElement.dataset.theme })
   }

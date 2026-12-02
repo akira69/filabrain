@@ -86,7 +86,7 @@ try {
  assert.equal(opens.length, 1)
  // Explicit candidate choice stays on the color-only service.
  await input.fill('discover'); await findColor.click()
- await chat.getByRole('button', { name: 'Research this page', exact: true }).click()
+ await chat.getByRole('button', { name: 'Research this product', exact: true }).click()
  await chat.getByText('Traffic red (RAL 3020)', { exact: true }).last().waitFor()
  assert.equal(requests.at(-1).product_url, 'https://maker.example/red')
  // Refused stale changes stay unsaved and can be researched again.

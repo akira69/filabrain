@@ -65,7 +65,14 @@ export function mountWorkspaceTabs(header: HTMLElement, show: (tab: string) => v
       }
       for (const [key, controls] of chatHeaders) controls.hidden = key !== tab
       nav.hidden = !visible.length
-      requestAnimationFrame(() => buttons.find(button => button.dataset.tab === navTab)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+      requestAnimationFrame(() => {
+        const selected = buttons.find(button => button.dataset.tab === navTab && !button.hidden)
+        if (!selected) return
+        const tab = selected.getBoundingClientRect()
+        const strip = list.getBoundingClientRect()
+        if (tab.left < strip.left) list.scrollLeft += tab.left - strip.left
+        else if (tab.right > strip.right) list.scrollLeft += tab.right - strip.right
+      })
     },
   }
 }

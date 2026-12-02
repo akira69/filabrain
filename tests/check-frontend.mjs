@@ -1076,10 +1076,37 @@ try {
   assert.equal(await frame.getByRole('button', { name: 'Pair a client' }).count(), 0)
   assert.equal(await frame.locator('[data-view=editor] [data-chat-form] textarea').isDisabled(), true)
   assert.match(await researchModel.innerText(), /fixture:alternate/)
+  const editorFrame = page.locator('iframe')
+  if (process.env.ARTIFACT_DIR) {
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
+    await frame.locator('html[data-theme=dark]').waitFor()
+  }
+  for (const width of [390, 550]) {
+    await editorFrame.evaluate((el, width) => { el.style.width = `${width}px` }, width)
+    const startActions = frame.locator('[data-view=editor] .research-start-actions button:visible')
+    const startPositions = await startActions.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top))
+    assert.equal(startPositions.length, 3)
+    assert.equal(new Set(startPositions).size, 1, `drawer research actions share one row at ${width}px`)
+    const labels = await startActions.evaluateAll(buttons => buttons.map(button => {
+      const label = document.createRange()
+      label.selectNodeContents([...button.querySelectorAll('span')].find(label => label.getClientRects().length))
+      const row = button.parentElement.getBoundingClientRect()
+      return [label.getClientRects().length, Math.max(0, Math.round(button.getBoundingClientRect().right - row.right))]
+    }))
+    assert.deepEqual(labels, [[1, 0], [1, 0], [1, 0]], `all three labels fit on one line at ${width}px`)
+    if (process.env.ARTIFACT_DIR) await editorFrame.screenshot({ path: `${process.env.ARTIFACT_DIR}/drawer-research-${width}-dark.png` })
+  }
   await frame.getByRole('button', { name: 'Find specifications' }).click()
   await frame.locator('[data-tab=new][aria-selected=true]').waitFor()
   const densityChoice = frame.getByRole('checkbox', { name: /Density/ })
   await densityChoice.waitFor()
+  const reply = frame.getByRole('log').locator('.chat-assistant').last()
+  assert.ok(await reply.evaluate(el => {
+    const transcript = el.closest('[data-chat-transcript]')
+    const offset = el.getBoundingClientRect().top - transcript.getBoundingClientRect().top
+    return offset >= 0 && offset <= 10
+  }), 'new research reply starts at the top of the transcript')
+  await editorFrame.evaluate(el => { el.style.width = '640px' })
   const checks = frame.getByText('Sources checked (1)', { exact: true })
   await checks.waitFor()
   const checkedSheet = frame.getByText('Manufacturer page checked: Fixture datasheet', { exact: false })
@@ -1122,8 +1149,14 @@ try {
   assert.deepEqual(await page.evaluate(() => window.staged), [{ density_g_cm3: { old: null, value: 1.24 } }])
   await frame.locator('[data-view=editor]').locator('[data-research-id=research-options] > summary').click()
   await frame.getByRole('button', { name: 'Find specifications' }).click()
-  const researchPage = frame.getByRole('button', { name: 'Research this page' })
+  const researchPage = frame.getByRole('button', { name: 'Research this product' })
   await researchPage.waitFor()
+  assert.ok(await researchPage.evaluate(button => {
+    const results = button.closest('[data-research-id=research-results]')
+    const checkboxes = [...results.querySelectorAll('input[type=checkbox]')]
+    return checkboxes.length > 0 && checkboxes.every(input => input.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)
+  }), 'suggested field checkboxes come before the product-page action')
+  await frame.getByRole('log').getByText('Here’s what I found. Review the results below.', { exact: true }).last().waitFor()
   await frame.getByRole('button', { name: 'Send follow-up' }).waitFor()
   await frame.locator('[data-chat-form]:visible [name="message"]:not([readonly])').waitFor()
   await frame.getByRole('button', { name: 'Dictate a message', exact: true }).click()
@@ -1139,7 +1172,7 @@ try {
   assert.equal(proposalRequests, requestsBeforeFailedClick)
   recordUnavailable = false
   await researchPage.click()
-  await frame.getByRole('log').getByText('Research this page', { exact: true }).waitFor()
+  await frame.getByRole('log').getByText('Research this product', { exact: true }).waitFor()
   await densityChoice.waitFor()
   const currentVariants = frame.locator('[data-view=editor]').locator('[data-research-id=research-results]').getByRole('group', { name: 'Drying temperature (°C)', exact: true })
   await currentVariants.getByText(variantWarning, { exact: true }).waitFor()
@@ -1318,9 +1351,9 @@ try {
     assert.equal(await tab.getByRole('button', { name: 'Save new filament' }).count(), 0)
   }
   await page.setViewportSize({ width: 320, height: 650 })
-  for (const [language, labels] of [
-    ['de', ['Chat', 'Filament', 'Bibliothek', 'Läufe']],
-    ['fr', ['Chat', 'Filament', 'Bibliothèque', 'Suivi']],
+  for (const [language, labels, actionName, actionLabel] of [
+    ['de', ['Chat', 'Filament', 'Bibliothek', 'Läufe'], 'Daten recherchieren', 'Daten'],
+    ['fr', ['Chat', 'Filament', 'Bibliothèque', 'Suivi'], 'Rechercher les caractéristiques', 'Caractéristiques'],
   ]) {
     await page.evaluate(value => localStorage.setItem('lang', value), language)
     await page.goto(url)
@@ -1338,6 +1371,9 @@ try {
     await headerNav.getByRole('tab').last().focus()
     await page.keyboard.press('Home')
     assert.equal(await headerNav.getByRole('tab', { selected: true }).innerText(), 'Chat')
+    await headerNav.getByRole('tab', { name: 'Filament', exact: true }).click()
+    assert.equal(await page.getByRole('button', { name: actionName, exact: true }).innerText(), actionLabel,
+      'the compact research action has a localized visible and accessible name')
   }
   chatModelId = ''
   editorMode = 'edit'
@@ -1649,6 +1685,7 @@ try {
   assert.equal(await discovery.locator('#research-follow-up-scope').isVisible(), false, 'discovery has no proposed fields to focus yet')
   const candidateCards = discovery.locator('.research-candidate')
   await candidateCards.first().waitFor()
+  await discovery.getByRole('log').getByText('I found possible matches. Choose the exact product to look up its specifications.', { exact: true }).waitFor()
   assert.equal(await candidateCards.count(), 1, 'duplicate candidate URLs produce one card')
   assert.equal(await candidateCards.locator('h3').textContent(), '<Fixture purple PLA>')
   assert.equal(await candidateCards.locator('h3 > *').count(), 0, 'candidate titles remain plain text')
@@ -1681,14 +1718,14 @@ try {
   await discovery.locator('#research-start-actions button[value="fill"]:not(:disabled)').waitFor()
   assert.equal(await discoveryModel.getByText('Choose a model', { exact: true }).count(), 1, 'discovery does not select or preserve a model')
   const proposalsBeforeChoice = proposalRequests
-  await candidateCards.getByRole('button', { name: 'Research this page' }).click()
+  await candidateCards.getByRole('button', { name: 'Research this product' }).click()
   await discovery.locator('#research-status').getByText('Choose a model', { exact: true }).waitFor()
   assert.equal(proposalRequests, proposalsBeforeChoice, 'full product-page research still requires model selection')
   await discoveryModel.click()
   await discovery.getByRole('menu', { name: 'Model for this conversation' })
     .getByRole('menuitemradio', { name: /^fixture:default(?: Default)?$/ }).first().click()
   const chosenCandidate = discovery.waitForRequest(req => req.url().endsWith('/proposals'))
-  await candidateCards.getByRole('button', { name: 'Research this page' }).click()
+  await candidateCards.getByRole('button', { name: 'Research this product' }).click()
   const chosenPayload = (await chosenCandidate).postDataJSON()
   assert.equal(chosenPayload.query, '', 'choosing a candidate clears the discovery constraint')
   assert.equal(chosenPayload.product_url, evidence[0].url)
@@ -1728,7 +1765,7 @@ try {
     assert.match(await candidateCards.nth(0).locator('.research-candidate-identity').textContent(), /SKU: FIX-123.*1.75.*1000.*Purple/)
     assert.match(await candidateCards.nth(1).locator('.research-candidate-identity').textContent(), /SKU: FIX-285.*2.85.*500.*Blue/)
     const selectedSku = discovery.waitForRequest(req => req.url().endsWith('/proposals'))
-    await candidateCards.nth(0).getByRole('button', { name: 'Research this page' }).click()
+    await candidateCards.nth(0).getByRole('button', { name: 'Research this product' }).click()
     const selectedSkuPayload = (await selectedSku).postDataJSON()
     assert.equal(selectedSkuPayload.query, '')
     assert.equal(selectedSkuPayload.product_url, evidence[0].url)
@@ -1749,7 +1786,7 @@ try {
   await (await explicitDiscovery).finished()
   await discovery.locator('#research-start-actions button[value="fill"]:not(:disabled)').waitFor()
   const explicitChoice = discovery.waitForRequest(req => req.url().endsWith('/proposals'))
-  await candidateCards.first().getByRole('button', { name: 'Research this page' }).click()
+  await candidateCards.first().getByRole('button', { name: 'Research this product' }).click()
   const explicitChoicePayload = (await explicitChoice).postDataJSON()
   assert.equal(explicitChoicePayload.identity.sku, 'FIX-12X', 'a product card preserves an explicitly entered manufacturer SKU')
   assert.equal(explicitChoicePayload.sku_hint, '', 'a card cannot add a conflicting inferred hint to an explicit SKU')
@@ -1877,11 +1914,23 @@ try {
   assert.equal(await shared.getByRole('tab', { name: 'Research', exact: true }).count(), 0, 'current and new research share one navigation tab')
   const targetPicker = shared.getByRole('combobox', { name: 'Filament target', exact: true })
   assert.equal(await targetPicker.inputValue(), 'editor')
-  for (const width of [320, 390, 1120]) {
+  const targetCaption = shared.locator('#filament-target-caption')
+  assert.equal(await targetCaption.textContent(), 'Current filament')
+  assert.equal(await targetPicker.locator('optgroup').getAttribute('label'), 'Current filament')
+  assert.equal(await targetPicker.locator('option[value=editor]').textContent(), 'Fixture PLA')
+  for (const width of [320, 390, 550, 1120]) {
     await sharedEditor.locator('iframe').evaluate((frame, width) => { frame.style.width = width + 'px' }, width)
     assert.ok(await shared.locator('html').evaluate(el => el.scrollWidth <= el.clientWidth), 'target selector fits at ' + width)
+    const [caption, select] = await Promise.all([targetCaption.boundingBox(), targetPicker.boundingBox()])
+    assert.ok(caption.y >= select.y && caption.y + caption.height <= select.y + select.height / 2,
+      'the caption stays on the first line of the native selector at ' + width)
     const historyBounds = await shared.locator('[data-chat-page=editor] [data-chat-history] summary').boundingBox()
     assert.ok(historyBounds.width >= 80, 'the conversation selector remains usable beside the target at ' + width)
+    if (process.env.ARTIFACT_DIR && width === 550) {
+      await sharedEditor.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+      await shared.locator('html[data-theme=light]').waitFor()
+      await sharedEditor.locator('iframe').screenshot({ path: `${process.env.ARTIFACT_DIR}/two-line-filament-target.png` })
+    }
   }
   await shared.locator('[data-view=editor] [name=query]').fill('Fixture purple')
   const editedDiscovery = sharedEditor.waitForRequest(request => request.url().endsWith('/proposals') && request.postDataJSON().query)
