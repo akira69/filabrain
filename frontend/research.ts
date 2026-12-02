@@ -682,6 +682,7 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
     checks.append(summary)
     const seenChecks = new Set<string>()
     const seenCandidates = new Set<string>()
+    const productPages = document.createDocumentFragment()
     for (const issue of proposal.issues) {
       if (issue.code === 'possible_match') {
         const productUrl = issue.product_url && /^https?:\/\//i.test(issue.product_url) ? issue.product_url : undefined
@@ -692,7 +693,7 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
         const card = productCandidate(issue, (url, sku) => {
           if (form.reportValidity()) void search('fill', '', t('filaBrain.useProductPage'), { url, sku }).catch(showResearchError)
         }, researchMark)
-        results.append(card)
+        productPages.append(card)
         continue
       }
       const p = document.createElement('p')
@@ -766,7 +767,8 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
           seenChecks.add(check)
           checks.append(p)
         }
-      } else results.append(p)
+      } else if (actions) productPages.append(p)
+      else results.append(p)
       const field = issue.field
       if (field && nativeFields.has(field) && issue.options?.length && blank(fields[field]) &&
           !alternatives.has(field)) {
@@ -808,6 +810,7 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
       const sources = proposalUnit.sources.map(source => ({ title: source.title, url: source.url, evidence: source.quote }))
       results.append(option(unit, sources, proposalUnit.reason))
     }
+    results.append(productPages)
     if (seenChecks.size) {
       summary.textContent = t('filaBrain.sourcesChecked', { count: seenChecks.size })
       results.append(checks)
@@ -868,7 +871,7 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
     const lookupHint = !product.sku && lookupProduct.sku ? '' : sku
     const discovering = action === 'fill' && !spoolLookup && !productUrl &&
       (!!discoveryQuery || context.mode === 'create' && !lookupProduct.designation.trim() && !!(lookupProduct.sku.trim() || lookupHint))
-    const actionLabel = spoolLookup ? t('filaBrain.findSpoolSpecs') : buttons[action === 'standardize' ? 1 : 0].textContent?.trim() || ''
+    const actionLabel = t(spoolLookup ? 'filaBrain.findSpoolSpecs' : action === 'standardize' ? 'filaBrain.standardizeFilament' : 'filaBrain.findSpecs')
     const proposalTitle = discoveryQuery || [lookupProduct.manufacturer, lookupProduct.designation].filter(Boolean).join(' ') || productUrl || lookupHint
     if (!lookupProduct.designation && !lookupProduct.sku && !productUrl && !lookupHint && !discoveryQuery) {
       conversation.hidden = false
@@ -955,7 +958,9 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
           restoreSelection(selection)
           lastAction = action
           return {
-            reply: proposal.spool_reply || t(results.childElementCount ? 'filaBrain.researchReview' : 'filaBrain.noSuggestions'),
+            reply: proposal.spool_reply || t(!choices.size && proposal.issues.some(issue => issue.code === 'possible_match' && issue.product_url)
+              ? 'filaBrain.researchChooseMatch'
+              : results.childElementCount ? 'filaBrain.researchReview' : 'filaBrain.noSuggestions'),
             draft: { fields: Object.fromEntries([...formData].map(([key, value]) => [key, String(value)])),
               context, proposal, action, selection: selected() },
           }

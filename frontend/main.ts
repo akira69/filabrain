@@ -167,7 +167,7 @@ function mountLibrary(context?: SelectionContext) {
     })
     message.textContent = 'Loading filaments…'
     const libraryToolbar = picker.parentElement!.querySelector<HTMLElement>('.library-toolbar')!
-    const outsidePicker = [element('plugin-header'), libraryToolbar, element('filabrain-docs')]
+    const outsidePicker = [element('plugin-header'), libraryToolbar, element('filabrain-docs'), element('extra-field-cleanup')]
     function setColorOverlay(open: boolean) {
       const root = picker.contentDocument?.documentElement
       if (open && !picker.hasAttribute('data-color-overlay') && root) {
@@ -202,6 +202,22 @@ function mountLibrary(context?: SelectionContext) {
             display: flex; flex-direction: column; overflow: hidden; padding: 0 6px !important; }
           .fm-main > :not(.fm-inventory-table) { flex-shrink: 0; }
           .fm-inventory-table { flex: 1; min-height: 0; overflow: auto; margin-bottom: 4px; }
+          /* FilaMan sets compact picker padding with !important to override inline row styles. */
+          [data-filament-picker] .fm-table :is(th, td) { padding-block: .25rem !important; line-height: 1.35; }
+          [data-filament-picker] .fm-table th { font-size: .675rem; }
+          [data-filament-picker] .fm-table td { font-size: .75rem; }
+          [data-filament-picker] .fm-table .col-designation > div + div { font-size: inherit !important; }
+          /* The native picker renders Submission even though it does not load contribution status. */
+          [data-filament-picker] .fm-table .col-fdb_contrib { display: none; }
+          .filabrain-picker-swatch { display: flex; height: .8rem; overflow: hidden; border: 1px solid var(--border); border-radius: 999px; }
+          .filabrain-picker-swatch > span { flex: 1 1 0; min-width: 0; height: auto !important;
+            margin: 0 !important; border: 0 !important; border-radius: 0 !important; }
+          .filabrain-picker-swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+          .filabrain-picker-swatch-name { display: none; overflow-wrap: anywhere; }
+          .filabrain-picker-swatch:focus-visible + .filabrain-picker-swatch-name { display: block; }
+          @media (any-pointer: coarse) {
+            [data-filament-picker] .fm-table input[type=checkbox] { min-width: 24px; min-height: 24px; }
+          }
           /* Column resizing sets position inline; vertical header locking must take precedence. */
           .fm-inventory-table .fm-table th { position: sticky !important; top: 0; z-index: 4; background: var(--bg-soft); }
           .fm-inventory-table .fm-table th[data-column-pin] { z-index: 5; }
@@ -214,6 +230,25 @@ function mountLibrary(context?: SelectionContext) {
         const table = doc.querySelector('.fm-inventory-table')
         const more = doc.querySelector('.fm-inventory-more')
         if (table && more) table.append(more)
+        const tableRows = table?.querySelector('tbody')
+        function renderColorPills() {
+          for (const cell of tableRows?.querySelectorAll('td.col-colors:has(> span[title])') ?? []) {
+            const pill = doc.createElement('div')
+            pill.className = 'filabrain-picker-swatch'
+            const swatches = [...cell.querySelectorAll<HTMLSpanElement>(':scope > span[title]')]
+            const names = swatches.map(swatch => swatch.title).join(' / ')
+            pill.tabIndex = 0
+            pill.setAttribute('role', 'img')
+            pill.setAttribute('aria-label', names)
+            const label = doc.createElement('span')
+            label.className = 'filabrain-picker-swatch-name'
+            label.setAttribute('aria-hidden', 'true')
+            label.textContent = names
+            pill.append(...swatches)
+            cell.append(pill, label)
+          }
+        }
+        renderColorPills()
         const count = doc.getElementById('picker-selection-count')
         if (count) count.hidden = true
         picker.hidden = false
@@ -224,6 +259,7 @@ function mountLibrary(context?: SelectionContext) {
           if (trigger?.getAttribute('aria-expanded') === 'true') trigger.click()
         }
         colorObserver = new MutationObserver(changes => {
+          if (changes.some(change => change.target === tableRows)) renderColorPills()
           if (changes.some(change => (change.target as Element).matches('.fm-header-filter-panel-color'))) {
             const panel = doc.querySelector('.fm-header-filter-panel-color.open')
             if (panel && !panel.querySelector('[data-picker-close-colors]')) {
@@ -244,9 +280,27 @@ function mountLibrary(context?: SelectionContext) {
           }
         })
         colorObserver.observe(doc.body, { subtree: true, attributes: true, attributeFilter: ['class'] })
+        if (tableRows) colorObserver.observe(tableRows, { childList: true })
         doc.addEventListener('keydown', event => {
-          if (event.key === 'Escape' && picker.hasAttribute('data-color-overlay')) {
+          if (!picker.hasAttribute('data-color-overlay')) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
             closeColorOverlay()
+          } else if (event.key === 'Tab') {
+            const panel = doc.querySelector('.fm-header-filter-panel-color.open')
+            const controls = [...(panel?.querySelectorAll<HTMLElement>('button, input, select, summary, a[href], [tabindex]') ?? [])]
+              .filter(control => {
+                const closed = control.closest('details:not([open])')
+                return control.tabIndex >= 0 && !control.matches(':disabled') && control.getClientRects().length &&
+                  (!closed || closed.querySelector(':scope > summary') === control)
+              })
+            const [first, last] = [controls[0], controls.at(-1)]
+            const boundary = event.shiftKey ? first : last
+            const next = event.shiftKey ? last : first
+            if (next && (!controls.some(control => control === doc.activeElement) || doc.activeElement === boundary)) {
+              event.preventDefault()
+              next.focus()
+            }
           }
         })
       } else {
@@ -381,13 +435,15 @@ async function main() {
     const header = element('plugin-header')
     const nav = header.querySelector('nav')!
     const targetField = element<HTMLLabelElement>('filament-target-field')
+    const targetCaption = element('filament-target-caption')
     const targetPicker = element<HTMLSelectElement>('filament-target')
     let filamentTarget = editorContext ? 'editor' : 'new'
+    const editorTargetLabel = t(editorContext?.mode === 'create' ? 'filaBrain.currentDraft' : 'filaBrain.currentFilament')
+    const editorDesignation = editorContext?.fields.designation
     if (editorContext) {
       const current = targetPicker.querySelector<HTMLOptionElement>('[value=editor]')!
-      current.removeAttribute('data-i18n')
-      current.textContent = [t(editorContext.mode === 'create' ? 'filaBrain.currentDraft' : 'filaBrain.currentFilament'),
-        editorContext.fields.designation].filter(Boolean).join(' · ')
+      current.closest('optgroup')!.label = editorTargetLabel
+      current.textContent = editorDesignation || editorTargetLabel
       targetPicker.querySelector<HTMLOptionElement>('[value=new]')!.hidden = !status.can_create
       targetPicker.disabled = !status.can_create
     }
@@ -454,8 +510,17 @@ async function main() {
     function show(tab: string, spoolInput?: SpoolResearchInput) {
       const run = Object.hasOwn(mount, tab) && mount[tab]
       if (!run) return
+      if (window.parent === window) {
+        const url = new URL(location.href)
+        if (url.searchParams.get('tab') !== tab) {
+          url.searchParams.set('tab', tab)
+          history.replaceState(history.state, '', url)
+        }
+      }
       if (tab === 'new' || tab === 'editor') {
         filamentTarget = targetPicker.value = tab
+        targetCaption.textContent = tab === 'editor' && editorDesignation ? editorTargetLabel : t('filaBrain.filamentTarget')
+        targetPicker.title = targetPicker.selectedOptions[0]?.textContent || ''
       }
       if (tab !== 'spool') stopSpoolIntake?.()
       for (const button of buttons) {

@@ -945,6 +945,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
       const question: Message = { role: 'user', content }
       const questionBubble = append(question)
       const note = append({ role: 'assistant', content: t('filaBrain.searching') })
+      let scrollTarget = questionBubble
       note.className = 'chat-message research-note'
       note.setAttribute('data-chat-running', '')
       busyResearch = true
@@ -954,6 +955,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
         const { reply, draft } = await run()
         note.textContent = reply
         note.className = 'chat-message chat-assistant'
+        scrollTarget = note
         const previous = current.research
         if (draft && previous && activeAnswer && research) activeAnswer.after(research.archive(previous.proposal))
         current.messages.push(question, { role: 'assistant', content: reply, proposal: draft?.proposal })
@@ -975,7 +977,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
         note.removeAttribute('data-chat-running')
         busyResearch = false
         updateControls()
-        transcript.scrollTop = questionBubble.offsetTop - 8
+        transcript.scrollTop = scrollTarget.offsetTop - 8
       }
     },
   }

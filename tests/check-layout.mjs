@@ -11,6 +11,7 @@ const endpoint = { id: 'local', name: 'Ollama', model_url: 'http://ollama:11434/
 try {
   const context = await browser.newContext()
   let runs = []
+  let canClean = false
   const fixture = route => {
     const path = new URL(route.request().url()).pathname
     if (path.startsWith('/plugin-page/')) return route.fulfill({ contentType: 'text/html', body: html })
@@ -21,23 +22,27 @@ try {
         body { margin: 0; } .fm-page { background: var(--gradient-hero); min-height: 100vh; }
         .fm-main { height: 100vh; overflow: auto; }
         .fm-inventory-table { overflow: auto; }
-        table { border-collapse: collapse; width: 100%; } th, td { height: 48px; }
+        table { border-collapse: collapse; width: 100%; }
+        .fm-inventory-table[data-compact] :is(th, td) { padding: 8px 5px !important; }
         .fm-header-filter-panel-color { display: none; position: fixed; top: 10px; left: 10px; background: white; }
         .fm-header-filter-panel-color.open { display: block; }
       </style></head><body data-embedded><div id="fm-page" class="fm-page">
-        <main class="fm-main"><div class="filter-bar">Search filaments</div>
-          <div class="fm-inventory-table" data-filament-picker="1"><table class="fm-table"><thead><tr>
+        <main class="fm-main"><div class="filter-bar"><input type="search" aria-label="Search filaments" placeholder="Search filaments"></div>
+          <div class="fm-inventory-table" data-compact data-filament-picker="1"><table class="fm-table"><thead><tr>
             <th class="col-colors" style="position: relative"><button class="fm-header-filter-trigger" aria-expanded="false">Colors</button></th>
-          </tr></thead><tbody>${Array.from({length: 36}, (_, i) => `<tr><td>Filament ${i + 1}</td></tr>`).join('')}</tbody></table></div>
+            <th class="col-fdb_contrib">Submission</th>
+          </tr></thead><tbody>${Array.from({length: 36}, (_, i) => `<tr><td class="col-colors">${i === 0 ? '<span title="Blue"></span>' : `Filament ${i + 1}`}</td><td class="col-fdb_contrib">–</td></tr>`).join('')}</tbody></table></div>
           <div class="fm-inventory-more">Load more</div>
         </main></div>
-        <div class="fm-header-filter-panel-color"><input aria-label="Search colors"></div>
+        <div class="fm-header-filter-panel-color"><input aria-label="Search colors">
+          <details><summary>Color range</summary><input aria-label="Range start"></details>
+        </div>
         <script>
           const trigger = document.querySelector('.fm-header-filter-trigger'), panel = document.querySelector('.fm-header-filter-panel-color');
           trigger.onclick = () => { const open = panel.classList.toggle('open'); trigger.setAttribute('aria-expanded', String(open)); if (open) panel.querySelector('input').focus(); };
         </script></body></html>` })
     if (path.endsWith('/status')) return route.fulfill({ json: { enabled: true, can_chat: true, can_create: true,
-      can_add_spool: true, can_update: true, can_configure: true, chat_model: endpoint.model_id, chat_endpoint_id: endpoint.id } })
+      can_add_spool: true, can_update: true, can_configure: true, can_clean_extra_fields: canClean, chat_model: endpoint.model_id, chat_endpoint_id: endpoint.id } })
     if (path.endsWith('/settings')) return route.fulfill({ json: { model_endpoints: [endpoint], default_endpoint_id: endpoint.id,
       supplier_download_mib: 8, supplier_sites: [], search_url: '', model_revision: 'fixture' } })
     if (path.endsWith('/filabrain/models')) return route.fulfill({ json: { groups: [{ id: endpoint.id, name: endpoint.name, models: endpoint.models }], default_endpoint_id: endpoint.id, default_model_id: endpoint.model_id } })
@@ -152,6 +157,77 @@ try {
     await noOverflow()
     await guide.getByRole('button', { name: 'Close' }).click()
   }
+  canClean = true
+  await page.setViewportSize({ width: 550, height: 800 })
+  await page.goto(origin + '/plugin-page/filabrain?tab=library')
+  const tableFrame = page.locator('#library-picker')
+  const cleanup = page.locator('#extra-field-cleanup')
+  const cleanupHeading = cleanup.locator(':scope > summary')
+  await tableFrame.waitFor()
+  await cleanup.waitFor()
+  await page.frameLocator('#library-picker').getByRole('searchbox', { name: 'Search filaments' }).waitFor()
+  const submission = page.frameLocator('#library-picker').locator('.col-fdb_contrib')
+  assert.ok(await submission.evaluateAll(cells => cells.length > 1 && cells.every(cell => getComputedStyle(cell).display === 'none')), 'Submission is hidden in the embedded inventory picker')
+  const row = page.frameLocator('#library-picker').locator('.fm-table td').first()
+  assert.deepEqual(await row.evaluate(el => {
+    const { fontSize, paddingBlockStart, paddingBlockEnd } = getComputedStyle(el)
+    return [fontSize, paddingBlockStart, paddingBlockEnd]
+  }), ['12px', '4px', '4px'], 'embedded body cells use compact type and padding')
+  const pill = row.locator('.filabrain-picker-swatch')
+  await pill.waitFor()
+  await pill.focus()
+  assert.ok(await row.getByText('Blue', { exact: true }).isVisible(), 'keyboard focus reveals the filament color name')
+  assert.ok(await pill.evaluate(el => {
+    const cell = el.parentElement
+    const style = getComputedStyle(cell)
+    return Math.abs(el.offsetWidth - (cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight))) <= 1
+  }), 'the pill fills the Colors cell')
+  await row.evaluate(el => {
+    const next = el.parentElement.cloneNode(true)
+    next.firstElementChild.innerHTML = '<span title="Blue"></span><span title="Red"></span>'
+    el.parentElement.parentElement.append(next)
+  })
+  const mixedPill = page.frameLocator('#library-picker').locator('.filabrain-picker-swatch').last()
+  await mixedPill.locator('[title="Red"]').waitFor({ state: 'attached' })
+  assert.ok(await mixedPill.evaluate(el => [...el.children].every(segment => Math.abs(segment.getBoundingClientRect().width - el.clientWidth / 2) <= 1)), 'new multicolor rows evenly fill the pill')
+  assert.ok(await tableFrame.evaluate(el => el.clientWidth > innerWidth * .9), 'library gets the drawer width')
+  assert.ok(await tableFrame.evaluate(el => el.compareDocumentPosition(document.querySelector('#library-research')) & Node.DOCUMENT_POSITION_FOLLOWING), 'search comes before batch actions')
+  assert.ok(await cleanup.evaluate(el => el instanceof HTMLDetailsElement && !el.open), 'cleanup starts collapsed')
+  await cleanupHeading.click()
+  assert.ok(await cleanup.evaluate(el => el.open))
+  await cleanupHeading.click()
+  const drawerPicker = page.frameLocator('#library-picker')
+  const colorTrigger = drawerPicker.getByRole('button', { name: 'Colors', exact: true })
+  await colorTrigger.click()
+  const closeColors = drawerPicker.getByRole('button', { name: 'Close', exact: true })
+  await closeColors.focus()
+  assert.equal(await cleanup.evaluate(el => el.inert), true)
+  const colorRange = drawerPicker.locator('summary').filter({ hasText: 'Color range' })
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await colorRange.evaluate(el => el === document.activeElement))
+  await page.keyboard.press('Tab')
+  assert.ok(await closeColors.evaluate(el => el === document.activeElement))
+  await colorRange.focus()
+  await page.keyboard.press('Space')
+  await page.keyboard.press('Tab')
+  assert.ok(await drawerPicker.getByRole('textbox', { name: 'Range start' }).evaluate(el => el === document.activeElement))
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await colorRange.evaluate(el => el === document.activeElement))
+  await page.keyboard.press('Escape')
+  await colorTrigger.locator('xpath=self::*[@aria-expanded="false"]').waitFor()
+  await page.waitForFunction(() => !document.querySelector('#extra-field-cleanup').inert)
+  assert.ok(await colorTrigger.evaluate(el => el === document.activeElement))
+  assert.ok(await page.locator('.workspace-tablist').evaluate(el => el.scrollHeight === el.clientHeight), 'tabs cannot scroll vertically')
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme }, theme)
+    assert.ok(await page.getByRole('tab', { name: 'Library' }).evaluate(tab => {
+      const panel = document.querySelector('[data-view="library"] > section')
+      return Math.abs(tab.getBoundingClientRect().bottom - panel.getBoundingClientRect().top) <= 1 &&
+        getComputedStyle(tab).backgroundColor === getComputedStyle(panel).backgroundColor
+    }), `selected tab connects to the panel in ${theme} mode`)
+    await screenshot(`drawer-library-550-${theme}`)
+  }
+  canClean = false
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto(origin + '/plugin-page/filabrain?tab=library')
   const picker = page.frameLocator('#library-picker')
@@ -177,10 +253,11 @@ try {
     const tableBounds = await table.boundingBox()
     assert.ok(tableBounds.x - mainBounds.x >= 4, 'table has a small left inset')
     assert.ok(mainBounds.x + mainBounds.width - tableBounds.x - tableBounds.width >= 4, 'table has a small right inset')
-    const headerY = (await picker.locator('thead th').boundingBox()).y
+    const header = picker.locator('thead .col-colors')
+    const headerY = (await header.boundingBox()).y
     await table.evaluate(el => { el.scrollTop = 300 })
     assert.ok(await table.evaluate(el => el.scrollTop) > 0, 'table rows scroll vertically')
-    assert.ok(Math.abs((await picker.locator('thead th').boundingBox()).y - headerY) < 1, 'headers remain visible when rows scroll')
+    assert.ok(Math.abs((await header.boundingBox()).y - headerY) < 1, 'headers remain visible when rows scroll')
     await table.evaluate(el => { el.scrollTop = 0 })
     await picker.getByRole('button', { name: 'Colors', exact: true }).click()
     await picker.getByRole('button', { name: 'Close', exact: true }).waitFor()
@@ -193,6 +270,17 @@ try {
     await noOverflow()
   }
   await screenshot('library-1280')
+  await page.setViewportSize({ width: 550, height: 800 })
+  await page.goto(origin + '/plugin-page/filabrain?tab=chat&fixture=retained')
+  await page.getByRole('tab', { name: 'Filament', exact: true }).click()
+  await page.reload()
+  await page.getByRole('tab', { name: 'Filament', selected: true }).waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('fixture'), 'retained')
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  assert.ok(await page.locator('.research-start-actions:visible').evaluate(el => el.scrollWidth <= el.clientWidth), 'research actions stay in view with enlarged text')
+  await page.setViewportSize({ width: 320, height: 800 })
+  assert.ok(await page.locator('.research-start-actions:visible').evaluate(el =>
+    getComputedStyle(el).flexWrap === 'wrap' && el.scrollWidth <= el.clientWidth), 'standalone actions can wrap at 320px with enlarged text')
   const touch = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
   await touch.route(origin + '/**', fixture)
   const phone = await touch.newPage()
