@@ -74,6 +74,10 @@ try {
     assert.ok(before.y + before.height > 970, 'chat fills the viewport height')
     assert.ok(before.y + before.height <= 1000, 'chat fits within the viewport')
     assert.equal(await page.locator('[data-chat-prompt] svg[aria-hidden=true]').count(), 4)
+    if (width <= 390) {
+      const rows = await page.locator('[data-chat-prompt]').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top))
+      assert.equal(new Set(rows).size, 2, 'the four chat suggestions share two rows on a phone')
+    }
     assert.equal(await page.locator('.chat-transcript').evaluate(el => getComputedStyle(el).scrollbarWidth), 'thin')
     assert.ok((await page.locator('.chat-header').boundingBox()).height <= 64)
     await page.getByRole('button', { name: 'Compare materials', exact: true }).click()
@@ -149,6 +153,10 @@ try {
     if (width >= 768) {
       assert.equal((await name.boundingBox()).y, (await apiKey.boundingBox()).y, 'name and key share a row')
       assert.ok((await endpointCard.boundingBox()).height < 510, 'endpoint editing is compact')
+    }
+    if (width <= 390) {
+      const footer = await page.locator('.research-settings-actions').boundingBox()
+      assert.ok(footer.y >= 0 && footer.y + footer.height <= 1000, 'Settings Save is reachable on a narrow screen')
     }
     await screenshot(`settings-${width}`)
     await noOverflow()

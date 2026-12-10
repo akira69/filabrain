@@ -167,6 +167,19 @@ try {
   assert.equal(payload.microphone_enabled, true)
   assert.equal(payload.microphone_endpoint_id, undefined)
   assert.equal(payload.model_revision, latestRevision, 'intentional enable changes include the latest loaded revision')
+  // A model-only save from an older tab preserves source edits saved elsewhere.
+  await open()
+  const newSites = [{ domain: 'supplier.test', enabled: true }]
+  config = { ...config, search_url: 'https://new-search.test', chat_live_sources: false,
+    supplier_sites: newSites, supplier_download_mib: 12 }
+  await endpoint.selectOption('audio')
+  await page.locator('[name=audio_model_id]').fill('whisper-next')
+  payload = await saveChanges()
+  assert.deepEqual(Object.keys(payload).sort(), ['default_endpoint_id', 'model_endpoints', 'model_revision'])
+  assert.equal(config.search_url, 'https://new-search.test')
+  assert.equal(config.chat_live_sources, false)
+  assert.deepEqual(config.supplier_sites, newSites)
+  assert.equal(config.supplier_download_mib, 12)
   assert.deepEqual(errors, [])
   console.log('Settings chat/audio capabilities, defaults, explicit source selection, save events, and dirty Save passed.')
 } finally {

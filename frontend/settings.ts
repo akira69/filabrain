@@ -173,11 +173,11 @@ export async function mountSettings() {
     const dirtyModels = JSON.stringify(modelSettings) !== savedModels
     if (isSave ? (dirtyModels && !models.validate()) || !form.reportValidity() : !field('search_url').reportValidity()) return
     const saved = JSON.parse(savedSources!) as ReturnType<typeof sourceValues>
-    const { microphone_enabled, microphone_endpoint_id, ...otherSources } = sources
-    const dirtyMicrophone = microphone_enabled !== saved.microphone_enabled || microphone_endpoint_id !== saved.microphone_endpoint_id
-    const changes = { ...otherSources,
-      ...(microphone_enabled !== saved.microphone_enabled ? { microphone_enabled } : {}),
-      ...(microphone_endpoint_id !== saved.microphone_endpoint_id ? { microphone_endpoint_id } : {}),
+    const sourceChanges = Object.fromEntries((Object.keys(sources) as (keyof typeof sources)[])
+      .filter(key => JSON.stringify(sources[key]) !== JSON.stringify(saved[key]))
+      .map(key => [key, sources[key]]))
+    const dirtyMicrophone = 'microphone_enabled' in sourceChanges || 'microphone_endpoint_id' in sourceChanges
+    const changes = { ...sourceChanges,
       ...(dirtyModels ? modelSettings : {}),
       ...(dirtyModels || dirtyMicrophone ? { model_revision: modelRevision } : {}),
     }

@@ -213,8 +213,7 @@ async def _catalog(url: str):
         return page.entries
 
     try:
-        async with asyncio.timeout(5):
-            entries = await asyncio.to_thread(load)
+        entries = await sources._run_supplier(load, timeout=5)
     except (OSError, TimeoutError, ValueError, http.client.HTTPException):
         return []
     if entries:

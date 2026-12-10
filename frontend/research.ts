@@ -408,7 +408,9 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
     if (!context.filament_id) return context
     await initialRecord
     const token = await recordToken(context.filament_id)
-    if (editorRecordToken !== undefined && token !== editorRecordToken) {
+    // A native drawer save refreshes the host's record token without remounting FilaBrain.
+    const expectedToken = context.record_token ?? editorRecordToken
+    if (expectedToken !== undefined && token !== expectedToken) {
       throw new Error(t('filaBrain.identityChanged'))
     }
     editorRecordToken = token
@@ -884,7 +886,10 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
     }
     showInChat()
     busy = true
-    buttons.forEach(button => { button.disabled = true })
+    const fields = Array.from(form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+      'input:enabled, select:enabled, button:enabled',
+    ))
+    fields.forEach(field => { field.disabled = true })
     updateSave()
     notice.textContent = ''
     conversation.hidden = false
@@ -894,7 +899,8 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
       searchOptions.open = false
     }
     try {
-      await chat.researchTurn(prompt || label || (proposalTitle && !editor ? `${actionLabel} · ${proposalTitle}` : actionLabel), async () => {
+      const progress = t(spoolLookup ? 'filaBrain.searchingSpool' : action === 'standardize' ? 'filaBrain.standardizing' : 'filaBrain.searching')
+      await chat.researchTurn(prompt || label || (proposalTitle && !editor ? `${actionLabel} · ${proposalTitle}` : actionLabel), async signal => {
         try {
           let proposal = await api.post<ResearchProposal>(route + '/proposals', {
             ...proposalTarget(lookupContext),
@@ -909,7 +915,8 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
               spool_lookup: true,
               spool_package_weight_g: packageWeight(acceptedFields({}, currentSelection)) ?? undefined,
             } : action === 'fill' && !discovering ? chat.model : undefined),
-          })
+          }, { signal })
+          signal.throwIfAborted()
           if (revision !== formRevision) return { reply: t('filaBrain.identityChanged') }
           if (inferredSku) proposal.discovery_sku = inferredSku
           const unsafeToMerge = proposal.issues.some(issue => issue.code === 'duplicate' ||
@@ -965,11 +972,12 @@ export function mountResearch(status: Status, chat: Chat, openChat: () => void, 
               context, proposal, action, selection: selected() },
           }
         } catch (error) {
+          signal.throwIfAborted()
           return { reply: errorText(error) }
         }
-      })
+      }, progress)
     } finally {
-      buttons.forEach(button => { button.disabled = false })
+      fields.forEach(field => { field.disabled = false })
       busy = false
       updateSave()
     }

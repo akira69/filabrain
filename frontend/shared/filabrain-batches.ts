@@ -427,6 +427,7 @@ export function mountResearchBatches(host: HTMLElement, id: string | null) {
     const working = batch.items.filter(researching).length
     const ready = batch.items.filter(item => item.decision === 'pending' && (item.status === 'ready' || batch.mode === 'colors' && colorOnly(item))).length
     const approved = batch.items.filter(item => item.status === 'ready' && item.decision === 'approved')
+    progress.classList.toggle('fm-working', working > 0)
     progress.textContent = tr(working ? 'progress' : 'progressIdle', { mode: tr('mode.' + batch.mode), ready, working, total: batch.total })
       + (batch.status === 'active' ? '' : ' · ' + tr('status.' + batch.status))
     apply.hidden = !available || !approved.length

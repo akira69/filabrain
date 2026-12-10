@@ -1,11 +1,20 @@
 import pytest
 from app.api.deps import require_auth
+from app.core.event_bus import event_bus
 from app.core.security import Principal
 from app.main import app
-from app.models import Filament, LabelPreset, Manufacturer, Spool, SpoolStatus, SystemExtraField, User
+from app.models import (
+    Filament,
+    LabelPreset,
+    Manufacturer,
+    Spool,
+    SpoolStatus,
+    SystemExtraField,
+    User,
+)
 from app.models.label_preset import label_preset_name_key
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import event, select
 from test_backend import BASE, installed
 
 __all__ = ['installed']
@@ -122,3 +131,40 @@ async def test_host_delete_failure_keeps_original_inventory_and_no_archive(insta
     filament = await db_session.get(Filament, filament_id)
     assert filament.density_g_cm3 is None
     assert filament.custom_fields['legacy_density'] == 1.24
+
+
+@pytest.mark.parametrize(('target_type', 'expected_event'), [
+    ('filament', 'filaments_changed'),
+    ('spool', 'spools_changed'),
+    ('empty', None),
+])
+async def test_cleanup_publishes_inventory_changes_after_commit(
+    installed, db_session, monkeypatch, target_type, expected_event,
+):
+    field_id, filament_id = await seed(db_session, native=1.24)
+    if target_type == 'spool':
+        field = SystemExtraField(target_type='spool', key='legacy_density', label='Density', field_type='number')
+        status_id = await db_session.scalar(select(SpoolStatus.id).where(SpoolStatus.key == 'new'))
+        spool = Spool(filament_id=filament_id, status_id=status_id, custom_fields={'legacy_density': 1.24})
+        db_session.add_all([field, spool])
+        await db_session.flush()
+        field_id = field.id
+        await db_session.commit()
+    elif target_type == 'empty':
+        filament = await db_session.get(Filament, filament_id)
+        filament.custom_fields = {'keep': 'yes'}
+        await db_session.commit()
+
+    preview = (await installed.get(f'{CLEANUP}/{field_id}')).json()
+    assert preview['can_apply'], preview
+    actions = []
+    event.listen(db_session.sync_session, 'after_commit', lambda _session: actions.append('commit'))
+
+    async def publish(notice):
+        actions.append(notice['event'])
+
+    monkeypatch.setattr(event_bus, 'publish', publish)
+    response = await installed.post(f'{CLEANUP}/{field_id}', json={'fingerprint': preview['fingerprint']})
+    assert response.is_success, response.text
+    assert response.json()['copied_values'] == 0
+    assert actions == (['commit', expected_event] if expected_event else ['commit'])

@@ -22,7 +22,7 @@ from app.models import (
     SpoolStatus,
     SystemExtraField,
 )
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import Field, FiniteFloat, field_validator
 from sqlalchemy import func, select
@@ -32,6 +32,7 @@ from . import sources
 from .agent_access import MAX_RESULT_CHARS, ToolArguments, bounded_result, read_access
 from .batch_api import ID
 from .chat_context import collect_context, fact, lookup_live
+from .disconnect import while_connected
 from .proposals import (
     _local_conventions,
     filament_snapshot,
@@ -115,7 +116,11 @@ async def selected_filaments(db, args):
                   'unavailable_filament_ids': missing}
 
 
-@router.post('/job-fit')
+@router.post('/job-fit', name="choose_job_spools")
+async def choose_job_spools_request(args: JobArguments, db: DBSession, principal: PrincipalDep, request: Request):
+    return await while_connected(request, choose_job_spools(args, db, principal))
+
+
 async def choose_job_spools(args: JobArguments, db: DBSession, principal: PrincipalDep):
     await read_access(db, principal, 'filaments:read')
     await read_access(db, principal, 'spools:read')
@@ -192,7 +197,11 @@ async def duplicate_group(db, filament, *, minimum=2):
     return _describe_duplicate_group(matches) if len(matches) >= minimum else None
 
 
-@router.post('/library-health')
+@router.post('/library-health', name="audit_library")
+async def audit_library_request(args: HealthArguments, db: DBSession, principal: PrincipalDep, request: Request):
+    return await while_connected(request, audit_library(args, db, principal))
+
+
 async def audit_library(args: HealthArguments, db: DBSession, principal: PrincipalDep):
     await read_access(db, principal, 'filaments:read')
     rows, coverage = await selected_filaments(db, args)
@@ -289,7 +298,11 @@ async def audit_library_mcp(args: HealthArguments, db: DBSession, principal: Pri
     return text
 
 
-@router.post('/stock')
+@router.post('/stock', name="plan_stock")
+async def plan_stock_request(args: StockArguments, db: DBSession, principal: PrincipalDep, request: Request):
+    return await while_connected(request, plan_stock(args, db, principal))
+
+
 async def plan_stock(args: StockArguments, db: DBSession, principal: PrincipalDep):
     await read_access(db, principal, 'filaments:read')
     await read_access(db, principal, 'spools:read')

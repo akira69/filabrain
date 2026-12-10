@@ -35,8 +35,11 @@
     display: grid; width: 100%; min-height: 44px; padding: .5rem; gap: .1rem; text-align: left;
     overflow-wrap: anywhere; border-radius: var(--radius-sm); cursor: pointer;
   }
-  #filament-batches [data-batch-queue] button[aria-current],
   #filament-batches [data-batch-queue] button:hover { background: var(--bg-soft); }
+  #filament-batches [data-batch-queue] button[aria-current] {
+    background: var(--bg-soft); border-color: var(--accent);
+  }
+  #filament-batches [data-batch-queue] button:focus-visible { outline-offset: -3px; }
   #filament-batches [data-batch-queue] small { color: var(--text-muted); }
   #filament-batches .batch-history li {
     border-block-start: 1px solid var(--border); padding-block: .75rem;
@@ -87,6 +90,10 @@
     #filament-batches [data-batch-queue] { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 11rem; }
     #filament-batches [data-batch-queue] button { height: 100%; }
     .batch-review-change { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    #filament-batches .batch-history li {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .75rem;
+    }
+    #filament-batches .batch-history li small { grid-column: 1 / -1; }
   }
 
 .swatch-review { border-block-start: 1px solid var(--border); padding-block-start: .5rem; }

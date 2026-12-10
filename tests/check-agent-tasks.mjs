@@ -113,7 +113,7 @@ try {
  assert.equal(requests.at(-1).body.product_url, productUrl)
  await task.selectOption('library-health')
  await input.fill('slow'); await runCheck.click(); await running
- assert.equal(await chat.getByRole('button', { name: 'Stop waiting', exact: true }).innerText(), 'Stop waiting')
+ assert.equal(await chat.getByRole('button', { name: 'Stop', exact: true }).innerText(), '')
  await page.getByRole('button', { name: 'New chat', exact: true }).click()
  await task.selectOption('intake'); await input.fill('SKU_42')
  await chat.getByRole('button', { name: 'Send message', exact: true }).click()

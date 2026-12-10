@@ -7,6 +7,7 @@ from typing import Annotated
 from app.api.deps import DBSession, PrincipalDep, ensure_any_permission
 from app.api.v1.schemas_filament import NumericRange
 from app.api.v1.system_extra_fields import delete_system_extra_field
+from app.core.event_bus import event_bus
 from app.models import Filament, LabelPreset, Spool, SystemExtraField, User
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
@@ -228,5 +229,7 @@ async def apply_cleanup(field_id: int, data: ApplyCleanup, db: DBSession, princi
     except DBAPIError as exc:
         await db.rollback()
         raise HTTPException(409, 'Could not apply cleanup. Refresh the preview and try again.') from exc
+    if changes:
+        await event_bus.publish({'event': f"{preview['target_type']}s_changed"})
     return {'retired_field_id': field_id, 'archive_id': archive_id,
             'copied_values': sum(value is not None for _, value in changes)}

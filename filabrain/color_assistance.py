@@ -2,7 +2,7 @@
 import asyncio
 
 from app.api.deps import DBSession, PrincipalDep
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import ValidationError, field_validator
 
 from .agent_access import bounded_result, read_access
@@ -10,6 +10,7 @@ from .agent_tools import IntakeArguments, color_preview
 from .color_audit import explicit_references
 from .color_review import ColorReference
 from .color_standards import references_from
+from .disconnect import while_connected
 
 router = APIRouter(prefix='/agent', tags=['FilaBrain'])
 
@@ -23,7 +24,11 @@ class ColorArguments(IntakeArguments):
         return value
 
 
-@router.post('/color-intake')
+@router.post('/color-intake', name="color_intake")
+async def color_intake_request(args: ColorArguments, db: DBSession, principal: PrincipalDep, request: Request):
+    return await while_connected(request, color_intake(args, db, principal))
+
+
 async def color_intake(args: ColorArguments, db: DBSession, principal: PrincipalDep):
     from . import research
     await read_access(db, principal, 'filaments:read')

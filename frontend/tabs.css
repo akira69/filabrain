@@ -61,7 +61,33 @@
 }
 
 @media (max-width: 460px) {
+  .workspace-tabs .chat-header:has(.filament-target) .filament-target { flex-grow: 1.25; }
+  .workspace-tabs .chat-header:has(.filament-target) .chat-history summary { padding-inline: .45rem; gap: .25rem; }
   .workspace-tablist { gap: .125rem; }
   :root[data-workspace-tabs] #plugin-header nav button { flex: 1 0 auto; min-width: 44px; padding-inline: .25rem; }
   :root[data-workspace-tabs] #plugin-header nav .action-icon { display: none; }
+}
+
+
+:root[data-embedded-editor] nav > .filabrain-mark { display: none; }
+@media (min-width: 380px) {
+  :root[data-embedded-editor][data-workspace-tabs] #plugin-header:has(nav:not([hidden])) {
+    grid-template-areas: "tabs utilities" "conversation conversation";
+    align-items: end;
+    column-gap: .5rem;
+    row-gap: 0;
+  }
+  :root[data-embedded-editor] #plugin-header:has(nav:not([hidden])) > .filabrain-heading {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  :root[data-embedded-editor][data-workspace-tabs] #plugin-header nav {
+    display: flex; align-items: center; gap: .375rem;
+  }
+  :root[data-embedded-editor] .workspace-tabs nav > .filabrain-mark {
+    display: block; width: 1.375rem; height: 1.375rem;
+  }
+  :root[data-embedded-editor] .workspace-tablist { flex: 1; min-width: 0; }
+  :root[data-embedded-editor] .workspace-tabs { display: contents; }
+  :root[data-embedded-editor] .workspace-tabs .chat-header { grid-area: conversation; }
+  :root[data-embedded-editor] #plugin-header .header-utilities { padding-block-end: 4px; }
 }
