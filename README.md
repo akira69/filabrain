@@ -8,6 +8,13 @@ FilaBrain is a FilaMan integration plugin maintained by `akira69`. It uses the F
 
 **Development preview.** Verified on stock FilaMan 2.2.2. Review researched values before applying them to your inventory.
 
+### What's new in 0.1.31 (development preview)
+
+- Stop cancels active chat and interactive research requests on the server. Status messages animate while work is in progress and honor reduced-motion preferences.
+- Embedded drawers put the FilaBrain mark beside the tabs where it saves a row. Narrow drawers retain the full heading.
+- Research actions and settings fit better in narrow panels. Where FilaMan supports saving with the drawer open, FilaBrain can continue researching the updated filament.
+- Research distinguishes incomplete catalog results from no matches. Batch recovery and extra-field cleanup handle overlapping changes more safely.
+
 ### What's new in 0.1.30 (development preview)
 
 - The filament editor selector puts the target label and filament name on separate lines.

@@ -96,7 +96,17 @@ async def lookup_filaments(
                 timeout=upstream._FUZZY_FALLBACK_TIMEOUT,
             )
     except TimeoutError:
-        return direct
+        pages = []
+
+    if report_incomplete and (
+        not pages or any(
+            not isinstance(page, dict)
+            or not isinstance(page.get("total"), int)
+            or page["total"] > len(upstream._response_items(page))
+            for page in pages
+        )
+    ):
+        direct = {**(direct if isinstance(direct, dict) else {}), "incomplete": True}
 
     keys = upstream._FILAMENT_LOOKUP_TEXT_KEYS
     candidates = {}
@@ -112,21 +122,13 @@ async def lookup_filaments(
     if not scored:
         return direct
     scored.sort(key=lambda entry: (-entry[0], entry[1]))
-    result = {
+    return {
         **(direct if isinstance(direct, dict) else {}),
         "items": [entry[2] for entry in scored[: params["page_size"]]],
         "total": len(scored),
         "page": params["page"],
         "page_size": params["page_size"],
     }
-    if report_incomplete and any(
-        not isinstance(page, dict)
-        or not isinstance(page.get("total"), int)
-        or page["total"] > len(upstream._response_items(page))
-        for page in pages
-    ):
-        result["incomplete"] = True
-    return result
 
 
 async def linked_spool_profile(profile_id: int) -> dict:

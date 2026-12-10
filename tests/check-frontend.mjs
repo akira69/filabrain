@@ -9,6 +9,49 @@ async function openResearchDetails(page) {
   const details = page.locator('#research-options')
   if (!await details.evaluate(element => element.open)) await details.locator(':scope > summary').click()
 }
+async function stopResearch(page, view, start, screenshot, expected = 'Looking up filament specifications…') {
+  const stop = view.getByRole('button', { name: 'Stop', exact: true })
+  const proposalUrl = '**/proposals'
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  const handler = async route => {
+    await hold
+    await route.fulfill({ json: { spool_reply: 'Late research reply', issues: [], suggestions: [] } }).catch(() => {})
+  }
+  await page.route(proposalUrl, handler)
+  try {
+    await Promise.all([page.waitForRequest(proposalUrl), start.click()])
+    await stop.waitFor()
+    assert.equal(await stop.innerText(), '')
+    assert.equal(await stop.locator('[data-stop-icon] rect').isVisible(), true)
+    assert.equal(await stop.isEnabled(), true)
+    const progress = view.locator('[data-chat-progress]:visible')
+    assert.equal(await progress.innerText(), expected)
+    assert.equal(await progress.evaluate(el => getComputedStyle(el, '::before').animationName), 'chat-progress-pulse')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    assert.equal(await progress.evaluate(el => getComputedStyle(el, '::before').animationName), 'none')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    assert.equal(await view.locator('[data-chat-progress-announcement]:visible').textContent(), expected)
+    assert.equal(await view.locator('input[name=query]:visible').isDisabled(), true, 'submitted query stays locked')
+    assert.ok(await stop.evaluate(el => {
+      const button = el.getBoundingClientRect()
+      const progress = el.parentElement.querySelector('[data-chat-progress]')
+      const text = progress.getBoundingClientRect()
+      return button.height >= 44 && button.left >= text.right && button.right <= innerWidth
+        && text.top >= button.top && text.bottom <= button.bottom && progress.scrollWidth <= text.width + 1
+    }), 'progress and Stop fit on the same toolbar row')
+    if (screenshot) await screenshot()
+    const failed = page.waitForEvent('requestfailed', request => request.url().endsWith('/proposals'))
+    await stop.press('Enter')
+    assert.match((await failed).failure().errorText, /ABORTED/)
+    await view.getByText('Search stopped. You can try again.', { exact: true }).waitFor()
+    await stop.waitFor({ state: 'hidden' })
+    assert.equal(await view.locator('input[name=query]:visible').isEnabled(), true, 'stopping restores query editing')
+  } finally {
+    release()
+    await page.unroute(proposalUrl, handler)
+  }
+}
 const manufacturer = { id: 7, name: 'Fixture Brand' }
 const pickerRecordToken = 'a'.repeat(32)
 const filament = {
@@ -137,7 +180,7 @@ try {
           if (event.origin !== location.origin || event.source !== document.querySelector('iframe').contentWindow) return
           const { type, request_id, units } = event.data;
           if (type === 'filaman:filament-context') event.source.postMessage({type, request_id, mode:'${editorMode}',
-            filament_id:${editorMode === 'edit' ? 10 : 'null'}, record_token:${JSON.stringify(hostEditorToken)}, capabilities:{color_staging:true,manufacturer_staging:true}, fields:{ designation:'Fixture PLA', manufacturer_id:7, manufacturer_name:'Fixture Brand', material_type:'PLA', diameter_mm:1.75, ...window.editorEdits }}, location.origin)
+            filament_id:${editorMode === 'edit' ? 10 : 'null'}, record_token:window.editorRecordToken ?? ${JSON.stringify(hostEditorToken)}, capabilities:{color_staging:true,manufacturer_staging:true}, fields:{ designation:'Fixture PLA', manufacturer_id:7, manufacturer_name:'Fixture Brand', material_type:'PLA', diameter_mm:1.75, ...window.editorEdits }}, location.origin)
           if (type === 'filaman:filament-stage') {
             window.staged = units;
             const reply = () => event.source.postMessage({type, request_id, staged:units.flatMap(unit => Object.keys(unit)), skipped:[]}, location.origin)
@@ -389,10 +432,10 @@ try {
     if (path.endsWith('/settings')) {
       const settings = req.method() === 'PUT' ? req.postDataJSON() : null
       if (settings) {
-        searchUrl = settings.search_url
+        searchUrl = settings.search_url ?? searchUrl
         chatLiveSources = settings.chat_live_sources ?? chatLiveSources
         microphoneEnabled = settings.microphone_enabled ?? microphoneEnabled
-        supplierDownloadMiB = settings.supplier_download_mib
+        supplierDownloadMiB = settings.supplier_download_mib ?? supplierDownloadMiB
         supplierSites = settings.supplier_sites ?? supplierSites
         if (settings.model_endpoints) {
           endpoints = settings.model_endpoints.map(({ api_key, clear_key, ...endpoint }) => ({ ...endpoint, has_key: !!api_key && !clear_key }))
@@ -721,7 +764,16 @@ try {
   assert.equal(await findSpecs.locator('svg[aria-hidden="true"]').count(), 1)
   await findSpecs.click()
   await page.getByRole('link', { name: 'Fixture catalog' }).first().waitFor()
-  await page.getByRole('textbox', { name: 'Follow up on this search' }).fill('Look for a datasheet')
+  const followUpQuestion = page.getByRole('textbox', { name: 'Follow up on this search' })
+  await followUpQuestion.fill('Find another source')
+  await stopResearch(page, page, page.getByRole('button', { name: 'Send follow-up' }),
+    process.env.ARTIFACT_DIR && (() => page.screenshot({ path: `${process.env.ARTIFACT_DIR}/polished-chat-standalone.png` })))
+  assert.equal(await followUpQuestion.inputValue(), 'Find another source')
+  assert.equal(await followUpQuestion.evaluate(el => el === document.activeElement), true)
+  assert.equal(await page.getByRole('log').getByText('Find another source', { exact: true }).count(), 0)
+  assert.equal(await page.getByRole('log').getByText('Late research reply', { exact: true }).count(), 0)
+  assert.equal(await page.getByRole('link', { name: 'Fixture catalog' }).first().isVisible(), true)
+  await followUpQuestion.fill('Look for a datasheet')
   await page.getByRole('button', { name: 'Send follow-up' }).click()
   await page.getByRole('log').getByText('Look for a datasheet', { exact: true }).waitFor()
   await page.getByRole('log').getByText('Here’s what I found. Review the results below.', { exact: true }).nth(1).waitFor()
@@ -790,7 +842,7 @@ try {
   account = 7
 
   await page.getByRole('tab', { name: 'Research library', exact: true }).click()
-  await page.locator('#library-hint').filter({ hasText: /up to 50 filaments.*Runs tab opens/ }).waitFor()
+  await page.locator('#library-hint').filter({ hasText: /up to 50 filaments.*review suggestions in Runs/ }).waitFor()
   const fallbackFilament = page.getByRole('checkbox', { name: /Fixture PLA/ })
   const clearSelection = page.getByRole('button', { name: 'Clear selection' })
   await fallbackFilament.check()
@@ -1041,9 +1093,17 @@ try {
       abort() { this.aborted=true; this.onend?.() }
     }
   })
+  assert.equal(await page.locator('#plugin-header h1').evaluate(el => getComputedStyle(el).clipPath), 'none')
   await page.goto('https://fila.test/editor-fixture')
   const frame = page.frameLocator('iframe')
   await frame.getByRole('searchbox', { name: 'SKU, product link, or description' }).waitFor()
+  const drawerHeading = frame.getByRole('heading', { name: 'FilaBrain', exact: true })
+  assert.equal(await drawerHeading.evaluate(el => getComputedStyle(el).clipPath), 'inset(50%)')
+  const drawerMark = frame.locator('#plugin-header nav > .filabrain-mark')
+  await drawerMark.waitFor()
+  assert.equal(await drawerMark.getAttribute('aria-hidden'), 'true')
+  assert.equal(await drawerMark.evaluate(el => el.getBoundingClientRect().right < el.nextElementSibling.getBoundingClientRect().left), true,
+    'the mark is beside the tab strip')
   const followUp = frame.getByRole('textbox', { name: 'Follow up on this search' })
   const drawerGuide = frame.getByRole('dialog', { name: 'Guide' })
   await frame.getByRole('button', { name: 'Guide', exact: true }).click()
@@ -1081,7 +1141,7 @@ try {
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
     await frame.locator('html[data-theme=dark]').waitFor()
   }
-  for (const width of [390, 550]) {
+  for (const width of [320, 390, 550]) {
     await editorFrame.evaluate((el, width) => { el.style.width = `${width}px` }, width)
     const startActions = frame.locator('[data-view=editor] .research-start-actions button:visible')
     const startPositions = await startActions.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top))
@@ -1096,7 +1156,27 @@ try {
     assert.deepEqual(labels, [[1, 0], [1, 0], [1, 0]], `all three labels fit on one line at ${width}px`)
     if (process.env.ARTIFACT_DIR) await editorFrame.screenshot({ path: `${process.env.ARTIFACT_DIR}/drawer-research-${width}-dark.png` })
   }
-  await frame.getByRole('button', { name: 'Find specifications' }).click()
+  const drawerFindSpecs = frame.getByRole('button', { name: 'Find specifications' })
+  await editorFrame.evaluate(el => { el.style.width = '320px' })
+  assert.equal(await drawerHeading.evaluate(el => getComputedStyle(el).clipPath), 'none',
+    'the narrow drawer retains the full heading when the utilities need a separate row')
+  assert.equal(await drawerMark.isVisible(), false)
+  await stopResearch(page, frame, drawerFindSpecs,
+    process.env.ARTIFACT_DIR && (async () => {
+      await editorFrame.screenshot({ path: `${process.env.ARTIFACT_DIR}/polished-chat-drawer-dark.png` })
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+      await frame.locator('html[data-theme=light]').waitFor()
+      await editorFrame.screenshot({ path: `${process.env.ARTIFACT_DIR}/polished-chat-drawer-light.png` })
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
+      await frame.locator('html[data-theme=dark]').waitFor()
+    }))
+  assert.equal(await frame.getByRole('log').getByText('Find specifications', { exact: true }).count(), 0)
+  assert.equal(await frame.locator('[data-chat-status]:visible').evaluate(el => el === document.activeElement), true)
+  assert.equal(await frame.locator('input[name=query]:visible').getAttribute('placeholder'), 'SKU, link, or description')
+  await stopResearch(page, frame, frame.getByRole('button', { name: 'Standardize this filament' }), undefined, 'Standardizing filament…')
+  await stopResearch(page, frame, frame.getByRole('button', { name: 'Find spool specs' }), undefined, 'Looking up spool specs…')
+  await editorFrame.evaluate(el => { el.style.width = '550px' })
+  await drawerFindSpecs.click()
   await frame.locator('[data-tab=new][aria-selected=true]').waitFor()
   const densityChoice = frame.getByRole('checkbox', { name: /Density/ })
   await densityChoice.waitFor()
@@ -1245,6 +1325,14 @@ try {
   await frame.getByRole('button', { name: 'Find specifications' }).click()
   await frame.getByText(/The filament identity changed/).waitFor()
   assert.equal(proposalRequests, requestsBeforeReopen)
+  await page.evaluate(token => { window.editorRecordToken = token }, editorRecordToken)
+  await researchModel.click()
+  await researchMenu.getByRole('group', { name: 'Remote models' }).getByRole('menuitemradio', { name: 'fixture:alternate' }).click()
+  const updatedLookup = page.waitForRequest(request => request.url().endsWith('/proposals'))
+  await frame.getByRole('button', { name: 'Find specifications' }).click()
+  assert.equal((await updatedLookup).postDataJSON().record_token, editorRecordToken,
+    'research accepts a new record token confirmed by the host without reopening the drawer')
+  await frame.getByRole('checkbox', { name: /Density/ }).waitFor()
   hostEditorToken = undefined
   recordUnavailable = false
   editorMode = 'create'
@@ -1350,10 +1438,11 @@ try {
     )
     assert.equal(await tab.getByRole('button', { name: 'Save new filament' }).count(), 0)
   }
+  editorMode = 'edit'
   await page.setViewportSize({ width: 320, height: 650 })
   for (const [language, labels, actionName, actionLabel] of [
-    ['de', ['Chat', 'Filament', 'Bibliothek', 'Läufe'], 'Daten recherchieren', 'Daten'],
-    ['fr', ['Chat', 'Filament', 'Bibliothèque', 'Suivi'], 'Rechercher les caractéristiques', 'Caractéristiques'],
+    ['de', ['Chat', 'Filament', 'Bibliothek', 'Läufe'], 'Daten recherchieren', 'Daten suchen'],
+    ['fr', ['Chat', 'Filament', 'Bibliothèque', 'Suivi'], 'Rechercher les caractéristiques', 'Voir les specs'],
   ]) {
     await page.evaluate(value => localStorage.setItem('lang', value), language)
     await page.goto(url)
@@ -1374,6 +1463,16 @@ try {
     await headerNav.getByRole('tab', { name: 'Filament', exact: true }).click()
     assert.equal(await page.getByRole('button', { name: actionName, exact: true }).innerText(), actionLabel,
       'the compact research action has a localized visible and accessible name')
+    await page.goto('https://fila.test/editor-fixture')
+    const localizedFrame = page.frameLocator('iframe')
+    await page.locator('iframe').evaluate(el => { el.style.width = '320px' })
+    const localizedActions = localizedFrame.locator('[data-view=editor] .research-start-actions button:visible')
+    await localizedActions.nth(2).waitFor()
+    assert.equal(await localizedActions.evaluateAll(buttons => {
+      const row = buttons[0].parentElement.getBoundingClientRect()
+      const boxes = buttons.map(button => button.getBoundingClientRect())
+      return boxes.every(box => box.top === boxes[0].top && box.right <= row.right + 1)
+    }), true, language + ' drawer actions fit in a single row')
   }
   chatModelId = ''
   editorMode = 'edit'
@@ -1672,7 +1771,7 @@ try {
   await discovery.goto(`${url}?tab=new`)
   const discoveryInput = discovery.getByRole('searchbox', { name: 'SKU, product link, or description' })
   await discoveryInput.waitFor()
-  assert.equal(await discoveryInput.getAttribute('placeholder'), 'Paste an SKU, product link, or what you know — e.g. Paramount 3D PLA purple')
+  assert.equal(await discoveryInput.getAttribute('placeholder'), 'SKU, link, or description')
   assert.equal(await discovery.getByLabel('Manufacturer', { exact: true }).isVisible(), false)
   assert.equal(await discovery.locator('#research-options').evaluate(element => element.open), false)
   await discoveryInput.fill('Paramount 3D PLA purple')
@@ -1924,8 +2023,10 @@ try {
     const [caption, select] = await Promise.all([targetCaption.boundingBox(), targetPicker.boundingBox()])
     assert.ok(caption.y >= select.y && caption.y + caption.height <= select.y + select.height / 2,
       'the caption stays on the first line of the native selector at ' + width)
-    const historyBounds = await shared.locator('[data-chat-page=editor] [data-chat-history] summary').boundingBox()
-    assert.ok(historyBounds.width >= 80, 'the conversation selector remains usable beside the target at ' + width)
+    assert.ok(await targetCaption.evaluate(el => el.scrollWidth <= el.clientWidth), 'the current filament caption fits at ' + width)
+    const history = shared.locator('[data-chat-page=editor] [data-chat-history] summary')
+    assert.ok((await history.boundingBox()).width >= 80, 'the conversation selector remains usable beside the target at ' + width)
+    assert.ok(await history.locator('[data-chat-title]').evaluate(el => el.scrollWidth <= el.clientWidth), 'the new chat label fits at ' + width)
     if (process.env.ARTIFACT_DIR && width === 550) {
       await sharedEditor.evaluate(() => { document.documentElement.dataset.theme = 'light' })
       await shared.locator('html[data-theme=light]').waitFor()

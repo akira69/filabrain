@@ -10,7 +10,7 @@ from app.core.cache import response_cache
 from app.core.db_utils import get_next_available_id
 from app.core.event_bus import event_bus
 from app.models import Filament, FilamentColor, InstalledPlugin, Manufacturer
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, ValidationError
 from sqlalchemy import func, or_, select, update
@@ -20,6 +20,7 @@ from sqlalchemy.orm import selectinload
 from .catalog import linked_spool_card
 from .chat_context import NAVIGATION, collect_context, lookup_live
 from .db import FilamentResearchSave
+from .disconnect import while_connected
 from .model import request_completion
 from .proposals import (
     Identity,
@@ -199,7 +200,11 @@ def selected_spool_intent(question: str) -> str | None:
     return None
 
 
-@router.post("/chat")
+@router.post("/chat", name="research_chat")
+async def research_chat_request(data: ChatRequest, db: DBSession, principal: PrincipalDep, request: Request):
+    return await while_connected(request, research_chat(data, db, principal))
+
+
 async def research_chat(data: ChatRequest, db: DBSession, principal: PrincipalDep):
     if not await is_enabled(db):
         raise HTTPException(404, "FilaBrain is disabled")
@@ -513,14 +518,16 @@ async def research(db: DBSession, data: ProposalRequest, *, deadline: float | No
 
 @router.post("/proposals")
 async def research_proposal(
-    data: ProposalRequest, db: DBSession, principal: PrincipalDep
+    data: ProposalRequest, db: DBSession, principal: PrincipalDep, request: Request
 ):
     if not await is_enabled(db):
         raise HTTPException(404, "FilaBrain is disabled")
     await ensure_any_permission(
         db, principal, "filaments:update" if data.mode == "edit" else "filaments:create"
     )
-    return await research(db, data, deadline=asyncio.get_running_loop().time() + INTERACTIVE_RESEARCH_SECONDS, release_read=False)
+    return await while_connected(request, research(
+        db, data, deadline=asyncio.get_running_loop().time() + INTERACTIVE_RESEARCH_SECONDS, release_read=False,
+    ))
 
 
 @router.post("/saved-filaments/{draft_id}")

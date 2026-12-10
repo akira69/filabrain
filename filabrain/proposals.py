@@ -1153,16 +1153,24 @@ async def catalog_candidates(identity: Identity) -> tuple[list[dict], str, bool]
             "pla" if _norm(identity.material) == "pla basic" else _material_family(identity.material)
         ) or None,
     }
-    result = await lookup_filaments(**params, report_incomplete=True)
-    if not result.get("items") and identity.sku and identity.designation:
+    complete = True
+
+    async def attempt():
+        nonlocal complete
+        result = await lookup_filaments(**params, report_incomplete=True)
+        items = result.get("items", [])
+        complete = complete and not result.get("incomplete") and result.get("total", len(items)) <= len(items)
+        return items
+
+    items = await attempt()
+    if not items and identity.sku and identity.designation:
         params["search"] = identity.designation
-        result = await lookup_filaments(**params, report_incomplete=True)
-    if not result.get("items") and params["material_key"]:
+        items = await attempt()
+    if not items and params["material_key"]:
         params["material_key"] = None
-        result = await lookup_filaments(**params, report_incomplete=True)
-    items = result.get("items", [])
+        items = await attempt()
     url = f"{settings.filamentdb_url.rstrip('/')}/api/v1/filaments?{urlencode({k: v for k, v in params.items() if v})}"
-    return items, url, not result.get("incomplete") and result.get("total", len(items)) <= len(items)
+    return items, url, complete
 
 
 def catalog_values(item: dict) -> dict:
@@ -1849,6 +1857,7 @@ async def research_products(
 
     search_available = bool(config["search_url"])
     search_issue = None
+    filamandb_incomplete = False
 
     async def search(term):
         nonlocal search_available, search_issue
@@ -2094,16 +2103,23 @@ async def research_products(
     bundled = bundled_catalog_candidates(identity, sku_hint=sku_hint, package=package)
 
     async def from_catalog(name):
+        nonlocal filamandb_incomplete
         items, url, complete = [], "", True
         if name in {"FilaManDB", "Open Filament Database"} and not (package and name == "Open Filament Database"):
             try:
                 async with network_time():
                     if name == "FilaManDB":
                         items, url, complete = await catalog_candidates(identity)
+                        filamandb_incomplete = not complete
+                        if filamandb_incomplete and not items:
+                            issues.append({"code": "unavailable_source", "source": name,
+                                           "reason": "Catalog search incomplete"})
                     else:
                         items, url = await ofd_candidates(identity.manufacturer)
             except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, AttributeError, TypeError):
                 issues.append({"code": "unavailable_source", "source": name})
+                if name == "FilaManDB":
+                    filamandb_incomplete = True
         if not items and (cached := bundled.get(name)):
             items = cached
             url = items[0]["catalog_source_url"]
@@ -2978,7 +2994,7 @@ async def research_products(
     ]
     if not proposal["suggestions"]:
         issues.append({"code": "no_verified_values" if all_matches or evidence or authoritative_docs
-                       else "search_incomplete" if search_issue else "no_match"})
+                       else "search_incomplete" if search_issue or filamandb_incomplete else "no_match"})
     if (not all_matches and not matched_pasted_identity) or unresolved_variants or ambiguous_identity:
         for matches in possible_matches.values():
             issues.extend(matches)

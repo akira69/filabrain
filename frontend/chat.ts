@@ -157,6 +157,9 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
   const nozzle = contextPanel.querySelector<HTMLSelectElement>('[data-chat-nozzle]')!
   const contextStatus = contextPanel.querySelector<HTMLElement>('[data-chat-context-status]')!
   const status = root.querySelector<HTMLElement>('[data-chat-status]')!
+  const toolbar = form.querySelector<HTMLElement>('.chat-toolbar')!
+  const progress = toolbar.querySelector<HTMLElement>('[data-chat-progress]')!
+  const progressAnnouncement = root.querySelector<HTMLElement>('[data-chat-progress-announcement]')!
   const transcript = root.querySelector<HTMLElement>('[data-chat-transcript]')!
   const log = root.querySelector<HTMLElement>('[data-chat-log]')!
   const prompts = root.querySelector<HTMLElement>('[data-chat-prompts]')!
@@ -176,6 +179,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
   let request: AbortController | undefined
   const pending = new Map<string, { conversation: Conversation; controller: AbortController; question: Message; draft: string }>()
   let busyResearch = false
+  let researchRequest: { controller: AbortController; progress: string } | undefined
   let staging = false
   let researching = false
   let research: Research | undefined
@@ -198,13 +202,19 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
   function scrollToEnd() { transcript.scrollTop = transcript.scrollHeight }
 
   function updateControls() {
-    form.hidden = (researchOnly && !researching && !modelPicker.hasOptions) || (editorScope !== undefined && !form.contains(picker))
+    const stop = request ?? researchRequest?.controller
+    form.hidden = !stop && ((researchOnly && !researching && !modelPicker.hasOptions) || (editorScope !== undefined && !form.contains(picker)))
     const taskActive = !researchOnly && !researching && agent.active
     agent.update(!!request || busyResearch || staging, researchOnly || researching)
     picker.hidden = taskActive
     input.hidden = !researching && !taskActive && !modelPicker.hasOptions
-    form.querySelector<HTMLElement>('.chat-toolbar')!.hidden = input.hidden
-    input.disabled = !researching && !taskActive && !modelPicker.hasOptions || researching && !current.messages.length && !busyResearch
+    toolbar.hidden = input.hidden && !stop
+    toolbar.toggleAttribute('data-chat-running', !!stop)
+    const progressText = stop ? researchRequest?.progress ?? t('filaBrain.chatWorking') : ''
+    progress.hidden = !progressText
+    if (progress.textContent !== progressText) progress.textContent = progressText
+    if (progressAnnouncement.textContent !== progressText) progressAnnouncement.textContent = progressText
+    input.disabled = !researching && !taskActive && !modelPicker.hasOptions || researching && !current.messages.length
     // The API counts Unicode code points and the textarea counts UTF-16 code units.
     input.maxLength = researching ? 400 : taskActive ? agent.queryLimit() * 2 : 2000
     const queryError = taskActive ? taskQueryError(input.value.trim()) : ''
@@ -216,18 +226,19 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
     }
     input.placeholder = t(researching ? 'filaBrain.followUpHint' : taskActive ? agent.value === 'color' ? 'colorAssistant.hint' : agent.value === 'intake' ? 'filaBrain.taskIntakeHint' : agent.value === 'job-fit' ? 'filaBrain.taskJobHint' : 'filaBrain.taskFilterHint' : 'filaBrain.chatPlaceholder')
     input.setAttribute('aria-label', t(researching ? 'filaBrain.followUp' : 'filaBrain.chatQuestion'))
-    submit.disabled = !contextReady || busyResearch || staging || !request && (input.disabled || !!queryError || !input.value.trim() && !agent.allowsEmpty)
+    submit.type = stop ? 'button' : 'submit'
+    submit.disabled = stop ? stop.signal.aborted : !contextReady || busyResearch || staging || input.disabled || !!queryError || !input.value.trim() && !agent.allowsEmpty
     contextPanel.hidden = researchOnly || researching || input.hidden || taskActive && agent.value !== 'job-fit'
     for (const field of [printer, filament, filamentSearch, nozzle]) field.disabled = !!request
     const namedTask = taskActive && (agent.value === 'library-health' || agent.value === 'color')
     const taskLabel = agent.value === 'color' ? 'colorAssistant.task' : 'filaBrain.taskRunCheck'
     const action = namedTask ? taskLabel : 'filaBrain.chatSend'
-    const label = t(request ? 'filaBrain.chatStop' : researching ? 'filaBrain.sendFollowUp' : action)
-    submitText.hidden = !namedTask
-    submitText.textContent = namedTask ? label : ''
+    const label = t(stop ? 'filaBrain.chatStop' : researching ? 'filaBrain.sendFollowUp' : action)
+    submitText.hidden = !!stop || !namedTask
+    submitText.textContent = submitText.hidden ? '' : label
     submit.setAttribute('aria-label', label)
     submit.title = label
-    submit.toggleAttribute('data-busy', !!request)
+    submit.toggleAttribute('data-busy', !!stop)
     input.readOnly = !!request || busyResearch || staging
     dictation.setBusy(input.readOnly)
     const answer = current.messages.at(-1)
@@ -235,12 +246,11 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
     usageMeter.update(answer?.usage, { visible: !!usedModel && answer?.role === 'assistant' && !researching
       && usedModel?.model_id === modelPicker.selected?.model_id && usedModel?.endpoint_id === modelPicker.selected?.endpoint_id,
       model: usedModel?.model_id })
-    const title = current.title || t('filaBrain.chatNew')
+    const title = current.title || t('filaBrain.chatHistory')
     history.querySelector<HTMLElement>('[data-chat-title]')!.textContent = title
     history.querySelector('summary')!.setAttribute('aria-label', t('filaBrain.chatConversation', { name: title }))
     history.querySelector('summary')!.title = title
     modelPicker.setBusy(!!request || busyResearch || staging)
-    status.toggleAttribute('data-chat-running', !!request)
     newChat.disabled = busyResearch || staging || !researching && !request && !current.messages.length && !input.value
     for (const button of historyList.querySelectorAll('button')) button.disabled = busyResearch || staging
     prompts.hidden = researching || taskActive || !modelPicker.hasOptions || form.hidden || !!request || current.messages.length > 0
@@ -514,7 +524,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
         try {
           if (researchChat) research?.start()
           input.value = request ? '' : current.draft || ''
-          status.textContent = request ? t('filaBrain.chatWorking') : ''
+          status.textContent = ''
           if (!researchChat) current.messages.forEach(message => append(message))
           if (selected.context) await restoreChatContext(selected.context)
           else await restoreChatContext()
@@ -745,12 +755,17 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
     if (researching) researchInput.querySelector<HTMLElement>('input, select')?.focus()
     else input.focus()
   })
+  submit.addEventListener('click', event => {
+    const stop = request ?? researchRequest?.controller
+    if (stop) {
+      event.preventDefault()
+      stop.abort()
+      updateControls()
+    }
+  })
   form.addEventListener('submit', async event => {
     event.preventDefault()
-    if (request) {
-      request.abort()
-      return
-    }
+    if (request || busyResearch) return
     const entered = input.value.trim()
     const error = taskQueryError(entered)
     if (error) {
@@ -759,7 +774,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
       return
     }
     const content = entered || (agent.allowsEmpty ? t(agent.value === 'stock' ? 'filaBrain.taskStock' : 'filaBrain.taskHealth') : '')
-    if (!content || busyResearch || staging) return
+    if (!content || staging) return
     const pendingContext = contextInitialization
     await pendingContext
     if (!root.isConnected || request || busyResearch || staging || pendingContext !== contextInitialization || input.value.trim() !== entered) return
@@ -786,7 +801,7 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
     const controller = request = new AbortController()
     pending.set(conversation.id, { conversation, controller, question, draft: entered })
     input.value = ''
-    status.textContent = t('filaBrain.chatWorking')
+    status.textContent = ''
     updateControls()
     try {
       const choice = conversation.messages.find(message => message.activeSpoolChoice)
@@ -858,8 +873,11 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
       if (pending.get(conversation.id)?.controller === controller) pending.delete(conversation.id)
       if (current === conversation) {
         request = undefined
+        const active = document.activeElement
         updateControls()
-        if (root.getClientRects().length) input.focus()
+        if ((active === submit || active === document.body) && root.getClientRects().length) {
+          input.focus({ preventScroll: true })
+        }
       }
       renderHistory()
     }
@@ -935,30 +953,31 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
         root.dispatchEvent(new CustomEvent('filabrain:chat-mode', { bubbles: true, detail: researching }))
       } else if (researching) reset(false)
     },
-    async researchTurn(content: string, run: () => Promise<{ reply: string; draft?: ResearchDraft }>) {
+    async researchTurn(content: string, run: (signal: AbortSignal) => Promise<{ reply: string; draft?: ResearchDraft }>,
+      progress = t('filaBrain.searching')) {
       if (busyResearch) return false
-      if (forkNextResearchTurn) {
-        current.id = newId()
-        current.title = content.slice(0, 100)
-        forkNextResearchTurn = false
-      }
+      const controller = new AbortController()
+      researchRequest = { controller, progress }
       const question: Message = { role: 'user', content }
       const questionBubble = append(question)
-      const note = append({ role: 'assistant', content: t('filaBrain.searching') })
-      let scrollTarget = questionBubble
-      note.className = 'chat-message research-note'
-      note.setAttribute('data-chat-running', '')
+      let scrollTarget: HTMLElement | undefined
       busyResearch = true
       status.textContent = ''
       updateControls()
       try {
-        const { reply, draft } = await run()
-        note.textContent = reply
-        note.className = 'chat-message chat-assistant'
+        const { reply, draft } = await run(controller.signal)
+        if (controller.signal.aborted) return false
+        if (forkNextResearchTurn) {
+          current.id = newId()
+          current.title = content.slice(0, 100)
+          forkNextResearchTurn = false
+        }
+        const answer: Message = { role: 'assistant', content: reply, proposal: draft?.proposal }
+        const note = append(answer)
         scrollTarget = note
         const previous = current.research
         if (draft && previous && activeAnswer && research) activeAnswer.after(research.archive(previous.proposal))
-        current.messages.push(question, { role: 'assistant', content: reply, proposal: draft?.proposal })
+        current.messages.push(question, answer)
         if (draft) {
           const sameProduct = previous && previous.fields.product_url === draft.fields.product_url &&
             previous.fields.sku_hint === draft.fields.sku_hint &&
@@ -973,11 +992,22 @@ export function mountChat(statusModel: { chat_model?: string | null; chat_endpoi
         current.researching = true
         remember()
         return true
+      } catch (error) {
+        if (!controller.signal.aborted) throw error
+        return false
       } finally {
-        note.removeAttribute('data-chat-running')
+        researchRequest = undefined
         busyResearch = false
+        const aborted = controller.signal.aborted
+        const restoreFocus = aborted && (document.activeElement === submit || document.activeElement === document.body)
+        if (!scrollTarget) {
+          questionBubble.remove()
+          bubbles.delete(question)
+        }
+        if (aborted) status.textContent = t('filaBrain.researchStopped')
         updateControls()
-        transcript.scrollTop = scrollTarget.offsetTop - 8
+        if (scrollTarget) transcript.scrollTop = scrollTarget.offsetTop - 8
+        if (restoreFocus) (input.disabled || input.hidden ? status : input).focus({ preventScroll: true })
       }
     },
   }

@@ -28,6 +28,7 @@ from .settings import lock_research_plugin as lock_queue
 RETENTION = timedelta(days=30)
 LEASE = timedelta(seconds=120)
 RESEARCH_TIMEOUT = 90
+CLAIM_CHECK_INTERVAL = 2
 LEASE_RENEW_INTERVAL = 30
 MAX_ATTEMPTS = 3
 SETTLED = ("applied", "no_change", "unavailable", "canceled")
@@ -215,7 +216,7 @@ async def _store_result(db: AsyncSession, claim: Claim, result: dict) -> None:
                 item.status = "ready"
             elif batch.mode == "colors" and "manufacturer_color_reference" in codes:
                 item.status = "no_change"
-            elif codes & {"unavailable_source", "supplier_download_limit"}:
+            elif codes & {"unavailable_source", "supplier_download_limit", "supplier_rate_limited"}:
                 item.status = "failed"
             elif "needs_match" in codes:
                 item.status = "needs_match"
@@ -225,14 +226,14 @@ async def _store_result(db: AsyncSession, claim: Claim, result: dict) -> None:
     await db.commit()
 
 
+def _claim_conditions(claim: Claim, at: datetime):
+    return Item.id == claim.item_id, Item.claim_token == claim.token, Item.claim_until > at
+
+
 async def _renew_claim(db: AsyncSession, claim: Claim) -> bool:
     await lock_queue(db)
     at = now()
-    updated = await db.execute(update(Item).where(
-        Item.id == claim.item_id,
-        Item.claim_token == claim.token,
-        Item.claim_until > at,
-    ).values(claim_until=at + LEASE))
+    updated = await db.execute(update(Item).where(*_claim_conditions(claim, at)).values(claim_until=at + LEASE))
     await db.commit()
     return bool(updated.rowcount)
 
@@ -246,12 +247,23 @@ async def _research_claim(sessions, claim: Claim) -> dict | None:
             )
 
     task = asyncio.create_task(propose())
+    loop = asyncio.get_running_loop()
+    renew_at = loop.time() + LEASE_RENEW_INTERVAL
     try:
-        while not (await asyncio.wait({task}, timeout=LEASE_RENEW_INTERVAL))[0]:
+        while True:
+            wait_seconds = max(0, min(CLAIM_CHECK_INTERVAL, renew_at - loop.time()))
+            done, _ = await asyncio.wait({task}, timeout=wait_seconds)
+            if done:
+                return task.result()
             async with sessions() as db:
-                if not await _renew_claim(db, claim):
-                    return None
-        return task.result()
+                if loop.time() >= renew_at:
+                    still_claimed = await _renew_claim(db, claim)
+                    renew_at = loop.time() + LEASE_RENEW_INTERVAL
+                else:
+                    # Notice cancellations promptly without taking the queue write lock.
+                    still_claimed = await db.scalar(select(exists().where(*_claim_conditions(claim, now()))))
+            if not still_claimed:
+                return None
     finally:
         if not task.done():
             task.cancel()

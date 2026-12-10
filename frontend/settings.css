@@ -39,7 +39,15 @@
 .research-settings :is(input:not([type=checkbox]), select, button) { min-height: 36px; font-size: .875rem; }
 .endpoint-identity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: .5rem .75rem; }
 .endpoint-key { display: grid; align-content: start; gap: .25rem; min-width: 0; }
-.research-settings-actions { grid-column: 1 / -1; }
+.research-settings-actions {
+    grid-column: 1 / -1;
+    position: sticky; inset-block-end: max(.5rem, env(safe-area-inset-bottom)); z-index: 2;
+    justify-content: flex-end;
+    padding: .5rem .65rem; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); background: var(--bg-elevated);
+  }
+.research-settings-actions > [role="status"] { order: -1; flex: 1 1 12rem; overflow-wrap: anywhere; }
+.research-settings :is(input, select, button, summary) { scroll-margin-block-end: 4rem; }
 @media (min-width: 700px) {
   #filabrain-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   #filabrain-settings > section:first-of-type { grid-column: 1 / -1; }

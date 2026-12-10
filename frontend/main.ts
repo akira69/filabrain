@@ -434,6 +434,10 @@ async function main() {
     })
     const header = element('plugin-header')
     const nav = header.querySelector('nav')!
+    if (editorContext || colorHost) {
+      document.documentElement.setAttribute('data-embedded-editor', '')
+      nav.prepend(header.querySelector('h1 .filabrain-mark')!.cloneNode(true))
+    }
     const targetField = element<HTMLLabelElement>('filament-target-field')
     const targetCaption = element('filament-target-caption')
     const targetPicker = element<HTMLSelectElement>('filament-target')

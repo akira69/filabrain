@@ -1721,6 +1721,96 @@ async def test_stock_filamentdb_partial_fuzzy_search_is_incomplete(monkeypatch):
     assert result["incomplete"] is True
 
 
+@pytest.mark.parametrize("probe_result", ["failed", "truncated", "timed_out", "complete"])
+async def test_stock_filamentdb_fuzzy_miss_reports_incomplete_probes(monkeypatch, probe_result):
+    from filabrain.catalog import lookup_filaments
+
+    monkeypatch.delattr(filamentdb_proxy, "lookup_filaments", raising=False)
+    monkeypatch.setattr(filamentdb_proxy, "search_probe_terms", lambda _search: ["Galaxy", "PLA"])
+    if probe_result == "timed_out":
+        monkeypatch.setattr(filamentdb_proxy, "_FUZZY_FALLBACK_TIMEOUT", 0.01)
+
+    async def get(path, params, *, client=None):
+        assert path == "/filaments"
+        if params["search"] == "Galaxy Ultra PLA":
+            return {"items": [], "total": 0}
+        if params["search"] == "PLA":
+            if probe_result == "failed":
+                raise HTTPException(503, "Unavailable")
+            if probe_result == "timed_out":
+                await asyncio.Event().wait()
+            return {"items": [], "total": 51 if probe_result == "truncated" else 0}
+        return {"items": [{"id": 1, "designation": "Red ABS"}], "total": 1}
+
+    monkeypatch.setattr(filamentdb_proxy, "_proxy_get", get)
+    result = await lookup_filaments("Galaxy Ultra PLA", report_incomplete=True)
+    assert result["items"] == []
+    assert result.get("incomplete", False) is (probe_result != "complete")
+    assert await lookup_filaments("Galaxy Ultra PLA") == {"items": [], "total": 0}
+
+
+@pytest.mark.parametrize("failed_probe_scope", [None, "sku", "designation"])
+@pytest.mark.parametrize("designation_match", [False, True])
+async def test_catalog_retries_preserve_search_uncertainty(
+    monkeypatch, failed_probe_scope, designation_match,
+):
+    from filabrain.proposals import Identity, catalog_candidates
+
+    monkeypatch.delattr(filamentdb_proxy, "lookup_filaments", raising=False)
+    monkeypatch.setattr(filamentdb_proxy, "search_probe_terms", lambda search: search.split())
+    matching = {"id": 1, "designation": "Galaxy Ultra PLA", "sku": "GALAXY-31 Silver"}
+
+    async def get(path, params, *, client=None):
+        assert path == "/filaments"
+        if params["search"] == "GALAXY-31" and failed_probe_scope == "sku":
+            raise HTTPException(503, "Unavailable")
+        if params["search"] == "Galaxy" and params.get("material_key") and failed_probe_scope == "designation":
+            raise HTTPException(503, "Unavailable")
+        if params["search"] == "Galaxy Ultra PLA" and "material_key" not in params and designation_match:
+            return {"items": [matching], "total": 1}
+        return {"items": [], "total": 0}
+
+    monkeypatch.setattr(filamentdb_proxy, "_proxy_get", get)
+    items, _, complete = await catalog_candidates(
+        Identity(designation="Galaxy Ultra PLA", material="PLA", sku="GALAXY-31 Silver"),
+    )
+    assert items == ([matching] if designation_match else [])
+    assert complete is (failed_probe_scope is None)
+
+
+@pytest.mark.parametrize(("catalog_result", "expected_issue"), [
+    ("complete", "no_match"),
+    ("incomplete", "search_incomplete"),
+    ("unavailable", "search_incomplete"),
+])
+async def test_research_distinguishes_an_incomplete_filamandb_miss(
+    installed, monkeypatch, catalog_result, expected_issue,
+):
+    from filabrain import proposals
+
+    async def catalog(_identity):
+        if catalog_result == "unavailable":
+            raise HTTPException(503, "Unavailable")
+        return [], "", catalog_result == "complete"
+
+    async def ofd(_manufacturer):
+        return [], ""
+
+    monkeypatch.setattr(proposals, "catalog_candidates", catalog)
+    monkeypatch.setattr(proposals, "ofd_candidates", ofd)
+    monkeypatch.delenv("FILABRAIN_SEARCH_URL", raising=False)
+    response = await installed.post(f"{BASE}/proposals", json={
+        "mode": "create", "identity": {"designation": "Galaxy Ultra PLA"},
+    })
+    assert response.is_success, response.text
+    issues = response.json()["issues"]
+    outcome_codes = {issue["code"] for issue in issues}
+    assert outcome_codes & {"no_match", "search_incomplete"} == {expected_issue}
+    assert any(issue["code"] == "unavailable_source" and issue["source"] == "FilaManDB" for issue in issues) is (
+        catalog_result != "complete"
+    )
+
+
 @pytest.mark.parametrize(("designation", "material", "color", "weight", "slug", "title", "label", "sku", "discovered"), [
     ("Black", "ABS", "RAL 9005 Jet Black", 1000, "absblack", "ABS (Black)", "RAL Color: 9005 Signal Black", "852297007060", True),
     ("PLA Basic Pure White", "PLA", "9010 Pure White", 989, "pla-3", "PLA (White)", "RAL Color: 9010 Pure White", "852297007008", False),

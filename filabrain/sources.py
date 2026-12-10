@@ -7,6 +7,9 @@ import socket
 import subprocess
 import threading
 import time
+from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -41,6 +44,53 @@ SECONDARY_SECTIONS = {"aside", "nav", "footer"}
 PRODUCT_SPEC_HEADING = re.compile(r"(?:recommended printing settings|physical properties|mechanical properties)\s*:?", re.I)
 _supplier_cooldowns = TTLCache()
 _product_sitemaps = TTLCache()
+
+
+class _SupplierWorker:
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.interrupt: Callable[[], None] | None = None
+
+    def cancel(self):
+        self.cancelled.set()
+        if interrupt := self.interrupt:
+            interrupt()
+
+
+_supplier_worker: ContextVar[_SupplierWorker | None] = ContextVar("supplier_worker", default=None)
+
+
+def _check_supplier_cancelled():
+    worker = _supplier_worker.get()
+    if worker and worker.cancelled.is_set():
+        raise asyncio.CancelledError
+
+
+@contextmanager
+def _interrupt_supplier(interrupt):
+    worker = _supplier_worker.get()
+    if worker:
+        worker.interrupt = interrupt
+    try:
+        if worker and worker.cancelled.is_set():
+            interrupt()
+            raise asyncio.CancelledError
+        yield
+    finally:
+        if worker:
+            worker.interrupt = None
+
+
+async def _run_supplier(function, *args, timeout, **kwargs):
+    worker = _SupplierWorker()
+    token = _supplier_worker.set(worker)
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(function, *args, **kwargs), timeout=timeout)
+    except (asyncio.CancelledError, TimeoutError):
+        worker.cancel()
+        raise
+    finally:
+        _supplier_worker.reset(token)
 
 
 class SearchEnginesUnavailable(ValueError):
@@ -401,6 +451,7 @@ class _ProductPage(HTMLParser):
 
 
 def _public_address(host: str, port: int) -> str:
+    _check_supplier_cancelled()
     addresses = {
         row[4][0] for row in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     }
@@ -416,6 +467,7 @@ def _public_address(host: str, port: int) -> str:
 def _get_pinned(
     url, address: str, deadline: float, *, max_bytes: int, index: bool = False,
 ) -> tuple[int, str, str, bytes]:
+    _check_supplier_cancelled()
     allowed = ("application/xml", "text/xml", "text/plain") if index else (
         "text/html", "application/xhtml+xml", "text/plain", "application/pdf",
     )
@@ -446,49 +498,50 @@ def _get_pinned(
             except OSError:
                 pass
 
-        # Socket timeouts alone reset on each byte, including inside HTTP header reads.
-        timer = threading.Timer(max(0, deadline - time.monotonic()), stop_reading)
-        timer.daemon = True
-        timer.start()
-        target = url.path or "/"
-        if url.query:
-            target += f"?{url.query}"
-        connection.request(
-            "GET",
-            target,
-            headers={
-                "Accept": ",".join(allowed),
-                "Accept-Encoding": "identity",
-                "User-Agent": "FilaBrain",
-            },
-        )
-        response = connection.getresponse()
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Supplier page timed out")
-        if response.status == 429:
-            raise SupplierRateLimited(url.hostname, response.getheader("Retry-After", ""))
-        location = response.getheader("Location", "")
-        content_type = (
-            response.getheader("Content-Type", "").split(";")[0].strip().lower()
-        )
-        if response.status != 200 or content_type not in allowed:
-            return response.status, location, content_type, b""
-        body = bytearray()
-        while len(body) <= max_bytes:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+        with _interrupt_supplier(stop_reading):
+            # Socket timeouts alone reset on each byte, including inside HTTP header reads.
+            timer = threading.Timer(max(0, deadline - time.monotonic()), stop_reading)
+            timer.daemon = True
+            timer.start()
+            target = url.path or "/"
+            if url.query:
+                target += f"?{url.query}"
+            connection.request(
+                "GET",
+                target,
+                headers={
+                    "Accept": ",".join(allowed),
+                    "Accept-Encoding": "identity",
+                    "User-Agent": "FilaBrain",
+                },
+            )
+            response = connection.getresponse()
+            if time.monotonic() >= deadline:
                 raise TimeoutError("Supplier page timed out")
-            if sock:
-                sock.settimeout(remaining)
-            chunk = response.read1(min(32_768, max_bytes + 1 - len(body)))
-            if not chunk:
-                break
-            body.extend(chunk)
-        if len(body) > max_bytes:
-            raise ValueError(SUPPLIER_TOO_LARGE)
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Supplier page timed out")
-        return response.status, location, content_type, bytes(body)
+            if response.status == 429:
+                raise SupplierRateLimited(url.hostname, response.getheader("Retry-After", ""))
+            location = response.getheader("Location", "")
+            content_type = (
+                response.getheader("Content-Type", "").split(";")[0].strip().lower()
+            )
+            if response.status != 200 or content_type not in allowed:
+                return response.status, location, content_type, b""
+            body = bytearray()
+            while len(body) <= max_bytes:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Supplier page timed out")
+                if sock:
+                    sock.settimeout(remaining)
+                chunk = response.read1(min(32_768, max_bytes + 1 - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+            if len(body) > max_bytes:
+                raise ValueError(SUPPLIER_TOO_LARGE)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Supplier page timed out")
+            return response.status, location, content_type, bytes(body)
     except (OSError, http.client.HTTPException) as exc:
         if time.monotonic() >= deadline:
             raise TimeoutError("Supplier page timed out") from exc
@@ -529,14 +582,20 @@ def _fetch_supplier(
         if status != 200:
             detail = {403: "access denied", 404: "page not found", 429: "rate limited"}.get(status)
             raise ValueError(f"HTTP {status}" + (f" ({detail})" if detail else ""))
+        _check_supplier_cancelled()
         if content_type == "application/pdf":
             try:
-                result = subprocess.run(
+                with subprocess.Popen(
                     ["pdftotext", "-f", "1", "-l", "3", "-layout", "-", "-"],
-                    input=body, capture_output=True, check=True,
-                    timeout=max(0.1, min(3, deadline - time.monotonic())),
-                )
-                text = result.stdout.decode("utf-8", errors="replace")[:MAX_TEXT].strip()
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                ) as process, _interrupt_supplier(process.kill):
+                    try:
+                        output, _ = process.communicate(body, timeout=max(0.1, min(3, deadline - time.monotonic())))
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        raise
+                    _check_supplier_cancelled()
+                    text = output.decode("utf-8", errors="replace")[:MAX_TEXT].strip() if process.returncode == 0 else ""
             except (OSError, subprocess.SubprocessError):
                 text = ""
             return Evidence(url, "Technical data sheet", text, manual=not text, datasheet=True)
@@ -591,7 +650,7 @@ def _fetch_supplier(
 
 async def fetch_supplier(url: str, *, max_bytes: int = DEFAULT_SUPPLIER_DOWNLOAD_BYTES) -> Evidence:
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_fetch_supplier, url, max_bytes=max_bytes), timeout=8)
+        return await _run_supplier(_fetch_supplier, url, max_bytes=max_bytes, timeout=8)
     except SupplierRateLimited as error:
         _supplier_cooldowns.purge_expired()
         _supplier_cooldowns.set(error.host, True, ttl=error.seconds)
@@ -617,9 +676,8 @@ async def fetch_archived_supplier(url: str, *, max_bytes: int = DEFAULT_SUPPLIER
     snapshot_url = f"https://{path}"
     if fragment:
         snapshot_url = f"{snapshot_url}#{fragment}"
-    evidence = await asyncio.wait_for(
-        asyncio.to_thread(_fetch_supplier, snapshot_url, max_bytes=max_bytes, archived_product_url=product_url),
-        timeout=8,
+    evidence = await _run_supplier(
+        _fetch_supplier, snapshot_url, max_bytes=max_bytes, archived_product_url=product_url, timeout=8,
     )
     date = f"{timestamp[:4]}-{timestamp[4:6]}-{timestamp[6:8]}"
     return replace(evidence, archived_at=date, datasheets=())
@@ -686,7 +744,7 @@ async def supplier_sitemap_urls(url: str) -> tuple[str, ...]:
         return tuple(dict.fromkeys(products))
 
     try:
-        urls = await asyncio.wait_for(asyncio.to_thread(read_index), timeout=5)
+        urls = await _run_supplier(read_index, timeout=5)
     except SupplierRateLimited as error:
         _supplier_cooldowns.set(error.host, True, ttl=error.seconds)
         return ()

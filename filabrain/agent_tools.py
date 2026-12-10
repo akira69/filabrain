@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from app.api.deps import DBSession, PrincipalDep
 from app.models import Filament, Manufacturer
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field, FiniteFloat, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
@@ -22,6 +22,7 @@ from .color_audit import (
 )
 from .color_review import ColorReference
 from .color_standards import canonical_name, references_from, resolve_preview
+from .disconnect import while_connected
 from .proposals import Identity, batch_proposal, filament_identity, filament_snapshot
 from .spool_profiles import find_spool_profiles
 
@@ -195,7 +196,11 @@ class IntakeArguments(ToolArguments):
     guidance: str = Field('', max_length=400)
 
 
-@router.post('/intake')
+@router.post('/intake', name="plan_filament_intake")
+async def plan_filament_intake_request(args: IntakeArguments, db: DBSession, principal: PrincipalDep, request: Request):
+    return await while_connected(request, plan_filament_intake(args, db, principal))
+
+
 async def plan_filament_intake(args: IntakeArguments, db: DBSession, principal: PrincipalDep):
     from . import research
     await read_access(db, principal, 'filaments:read')
